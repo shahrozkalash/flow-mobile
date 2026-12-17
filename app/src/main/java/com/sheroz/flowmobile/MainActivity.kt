@@ -41,7 +41,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * FlowMobile v0.6.0 — clip joining + gallery save (see README).
+ * FlowMobile v0.6.1 — clip joining + gallery save (see README).
  * Five bottom-nav screens: Home / Script / Shots / Auto / More.
  * More hosts the Clips/Join studio: import up to 5 downloaded clips,
  * reorder, join losslessly into one MP4, save to Movies/FlowMobile.
@@ -118,8 +118,13 @@ class MainActivity : Activity() {
     private val clipNames = mutableListOf<String>()
     private val clipSpecs = mutableListOf<Joiner.ClipSpec?>()
     private val clipProbeErrors = mutableMapOf<Uri, String>()
-    private val joining = AtomicBoolean(false)
-    private val savingFilm = AtomicBoolean(false)
+    // Join state lives in the companion so rotation/backgrounding
+    // cannot start a second join over the first. Cancel is separate
+    // from running: tapping Cancel must not instantly re-enable Join
+    // while the old thread is still writing (double-join race).
+    private val joining get() = JOINING
+    private val joinCancel get() = JOIN_CANCEL
+    private val savingFilm get() = SAVING_FILM
     private var joinedFile: File? = null
     private var joinedDurationUs: Long = 0L
     private var savedFilmUri: Uri? = null
@@ -129,6 +134,9 @@ class MainActivity : Activity() {
     private val expandedShots = mutableSetOf(1)
 
     companion object {
+        val JOINING = AtomicBoolean(false)
+        val JOIN_CANCEL = AtomicBoolean(false)
+        val SAVING_FILM = AtomicBoolean(false)
         const val FLOW_URL = "https://flow.google.com/"
         const val FLOW_APP_PACKAGE = "com.google.android.apps.labs.whisk"
         const val PREFS = "flowmobile"
@@ -1251,8 +1259,11 @@ class MainActivity : Activity() {
         clipsCard.addView(Design.body(this,
             "Download each shot from Flow, import the clips here in " +
                 "film order (up to ${Joiner.MAX_CLIPS}), then join them " +
-                "into one film and save it to your gallery. Joining is " +
-                "lossless — no quality loss — so clips must match " +
+                "into one film and save it to your gallery. Quality " +
+                "kept 100% — clips are attached exactly as downloaded: " +
+                "no compression, no resize, no crop, no squeeze. If " +
+                "clips do not match, joining refuses instead of " +
+                "crushing them, so clips must match " +
                 "(same size, frame rate and sound).",
             Design.SILVER))
         clipsCard.addView(Design.spacer(this, Design.SP_M))
@@ -1347,7 +1358,7 @@ class MainActivity : Activity() {
         val aboutCard = Design.card(this)
         aboutCard.addView(Design.keyValue(this, "App", "FlowMobile"))
         aboutCard.addView(Design.spacer(this, Design.SP_S))
-        aboutCard.addView(Design.keyValue(this, "Version", "0.6.0"))
+        aboutCard.addView(Design.keyValue(this, "Version", "0.6.1"))
         aboutCard.addView(Design.spacer(this, Design.SP_S))
         aboutCard.addView(Design.keyValue(this, "Design",
             "Film-studio dark · silver · electric blue"))
@@ -1640,6 +1651,10 @@ class MainActivity : Activity() {
 
 
     private fun importClips() {
+        if (joining.get()) {
+            showError("Wait for the join to finish, or cancel it first.")
+            return
+        }
         if (clipUris.size >= Joiner.MAX_CLIPS) {
             showError("Film is full (${Joiner.MAX_CLIPS} clips). " +
                 "Remove a clip before importing another.")
@@ -1661,6 +1676,10 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQ_IMPORT) return
+        if (joining.get()) {
+            showError("Import ignored while joining — wait or cancel first.")
+            return
+        }
         if (resultCode != RESULT_OK || data == null) {
             showError("No clips imported (picker cancelled). Your plan is unchanged.")
             return
@@ -1758,7 +1777,7 @@ class MainActivity : Activity() {
                             renderClips()
                         }
                     }
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     uiHandler.post {
                         clipProbeErrors[uri] = e.message ?: "Could not read clip"
                         renderClips()
@@ -1896,9 +1915,11 @@ class MainActivity : Activity() {
         })
         clipsBox.addView(Design.spacer(this, Design.SP_S))
         if (joining.get()) {
-            clipsBox.addView(Design.dangerButton(this, "Cancel join") {
-                joining.set(false)
+            clipsBox.addView(Design.dangerButton(this,
+                if (joinCancel.get()) "Cancelling join…" else "Cancel join") {
+                joinCancel.set(true)
                 joinStatusView.text = "Cancelling join…"
+                renderClips()
             })
         } else {
             clipsBox.addView(Design.primaryButton(this,
@@ -1950,7 +1971,10 @@ class MainActivity : Activity() {
     }
 
     private fun joinClips() {
-        if (joining.get()) return
+        if (joining.get()) {
+            showError("A join is already running — wait or cancel it.")
+            return
+        }
         if (clipUris.size < Joiner.MIN_CLIPS) {
             showError("Import at least ${Joiner.MIN_CLIPS} downloaded " +
                 "clips first, in film order, then join.")
@@ -1982,10 +2006,11 @@ class MainActivity : Activity() {
         val names = clipNames.toList()
         val title = project?.title?.takeIf { it.isNotBlank() }
             ?: project?.topic ?: "FlowMobile film"
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val outFile = File(File(filesDir, "joined"),
             Joiner.filmFileName(title, stamp))
-        joining.set(true)
+        if (!joining.compareAndSet(false, true)) return
+        joinCancel.set(false)
         joinProgress.visibility = View.VISIBLE
         joinProgress.progress = 0
         joinStatusView.text = "Joining ${uris.size} clips losslessly…"
@@ -2000,7 +2025,7 @@ class MainActivity : Activity() {
                                 "Joining clip $segment of $total… $percent%"
                         }
                     },
-                    isCancelled = { !joining.get() })
+                    isCancelled = { joinCancel.get() })
                 uiHandler.post {
                     joining.set(false)
                     joinProgress.visibility = View.GONE
@@ -2011,16 +2036,19 @@ class MainActivity : Activity() {
                     joinStatusView.text =
                         "Joined film ready: ${result.file.name} · " +
                             "${Joiner.formatDurationUs(result.durationUs)} · " +
-                            "${result.sizeBytes / 1024} KB. " +
+                            "${Joiner.formatBytes(result.sizeBytes)}.\n" +
+                            "Quality kept 100% — no compression, " +
+                            "${result.width}×${result.height} kept, " +
+                            "size ${result.sizePercent}% of clips. " +
                             "Now Save to gallery."
                     Toast.makeText(this, "Film joined — " +
                         Joiner.formatDurationUs(result.durationUs),
                         Toast.LENGTH_LONG).show()
                     renderClips(); renderFilmstrip()
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 uiHandler.post {
-                    val wasCancelled = !joining.get()
+                    val wasCancelled = joinCancel.get()
                     joining.set(false)
                     joinProgress.visibility = View.GONE
                     val msg = e.message ?: "Join failed."
@@ -2065,7 +2093,7 @@ class MainActivity : Activity() {
                         Toast.LENGTH_LONG).show()
                     renderClips(); renderFilmstrip()
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 uiHandler.post {
                     savingFilm.set(false)
                     val msg = e.message ?: "Save failed."
@@ -2182,10 +2210,17 @@ class MainActivity : Activity() {
     private fun restoreJoinedState() {
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         val name = prefs.getString(KEY_JOINED_NAME, "") ?: ""
-        if (name.isNotBlank() && !name.contains('/') &&
-            !name.contains("..")) {
+        // Clean stale .part files from a join killed by process death.
+        try {
+            File(filesDir, "joined").listFiles()
+                ?.filter { it.name.endsWith(".part") }
+                ?.forEach { it.delete() }
+        } catch (e: Throwable) { }
+        if (name.isNotBlank() && name.endsWith(".mp4") &&
+            !name.contains('/') && !name.contains("..")) {
             val file = File(File(filesDir, "joined"), name)
-            if (file.exists() && file.length() > 0L) {
+            if (file.exists() && file.length() > 0L &&
+                prefs.getLong(KEY_JOINED_DURATION, 0L) > 0L) {
                 joinedFile = file
                 joinedDurationUs = prefs.getLong(KEY_JOINED_DURATION, 0L)
                 val saved = prefs.getString(KEY_SAVED_URI, "") ?: ""

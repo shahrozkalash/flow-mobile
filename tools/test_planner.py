@@ -92,9 +92,9 @@ check("config flagReportViewIds", "flagReportViewIds" in config)
 check("config flagRetrieveInteractiveWindows (keyboard-open layout)",
       "flagRetrieveInteractiveWindows" in config)
 check("service finds Flow window under keyboard", "flowRoot()" in svc and "windows.firstNotNullOfOrNull" in svc)
-check("version 0.6.0 / versionCode 11",
-      'versionName = "0.6.0"' in (ROOT / "app/build.gradle.kts").read_text()
-      and "versionCode = 11" in (ROOT / "app/build.gradle.kts").read_text())
+check("version 0.6.1 / versionCode 12",
+      'versionName = "0.6.1"' in (ROOT / "app/build.gradle.kts").read_text()
+      and "versionCode = 12" in (ROOT / "app/build.gradle.kts").read_text())
 check("service guarded by BIND_ACCESSIBILITY_SERVICE",
       'android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"' in manifest)
 check("only launcher + accessibility service exported, no receiver",
@@ -736,14 +736,14 @@ check("join: audio track copied with same offsets",
       "outAudioTrack" in film and "audioShifter" in film
       and "selectTrack(probed.audioTrack)" in film)
 check("join: mismatch refuses before output, no transcode fallback",
-      film.index("Joiner.mismatches") < film.index("MediaMuxer(outFile")
-      and "does not" in film and "re-encode mismatched" in film)
+      film.index("Joiner.mismatches") < film.index("MediaMuxer(partFile")
+      and "quality kept 100%" in film and "being crushed" in film)
 check("join: keyframe + encrypted + partial guards",
       all(t in film for t in ["does not start on a keyframe",
           "SAMPLE_FLAG_ENCRYPTED", "SAMPLE_FLAG_PARTIAL_FRAME"]))
 check("join: cancel + partial file deleted + verify before success",
       "isCancelled" in film and "outFile.delete()" in film
-      and "failed verification" in film and "readDurationUs" in film)
+      and "quality " in film and "verifyOutput" in film)
 check("join: gallery MediaStore API29+ IS_PENDING pattern, version-guarded",
       all(t in film for t in ["Build.VERSION_CODES.Q", "IS_PENDING",
           "RELATIVE_PATH", "VOLUME_EXTERNAL_PRIMARY", "saveViaMediaStore"])
@@ -790,6 +790,48 @@ check("join: README joining section + honest limits",
 check("join: preview shows Join studio",
       "Join into film" in preview.read_text()
       and "Save to gallery" in preview.read_text())
+
+# --- JOIN v0.6.1: crash-proof + no-crush hardening ---
+check("join061: bounded buffer, sample cap, no overflow alloc",
+      all(t in joiner for t in ["MAX_SAMPLE_BYTES", "bufferCapacityFor",
+          "initialBufferCapacity"])
+      and "allocateDirect" in film
+      and "sampleSize.toInt()" not in film)
+check("join061: truncated frame + shift cap refuse, never crush",
+      "ended mid-frame" in film and "MAX_PTS_SHIFT_US" in film
+      and "crushing the timing" in film)
+check("join061: free-space gate before join and gallery save",
+      "hasEnoughSpace" in film and "StatFs" in film
+      and film.index("hasEnoughSpace") < film.index("MediaMuxer(partFile")
+      and "Not enough free space to save" in film)
+check("join061: .part temp, verified rename, stale part cleaned",
+      '".part"' in film and "renameTo(outFile)" in film
+      and 'endsWith(".part")' in main)
+check("join061: Throwable caught everywhere in join path",
+      film.count("catch (e: Throwable)") >= 6
+      and "friendlyError" in film and "catch (e: Throwable)" in main)
+check("join061: SAR mismatch + muxer codec precheck",
+      "sarWidth" in joiner and "squeeze" in joiner
+      and "muxerCanHold" in film and "sar-width" in film)
+check("join061: post-join verify resolution/duration/bytes",
+      "verifyOutput" in film and "quality " in film
+      and "saved crushed" in film and "sizePercent" in main)
+check("join061: cancel separate from running, import blocked mid-join",
+      "JOIN_CANCEL" in main and "joinCancel.set(true)" in main
+      and "Import ignored while joining" in main
+      and "compareAndSet(false, true)" in main)
+check("join061: gallery incomplete row deleted, pending cleaned",
+      "was incomplete" in film and "ghost gallery" in film)
+check("join061: no-crush UI copy + quality line",
+      "Quality " in main and "no compression, no resize, no crop, no squeeze" in main
+      and "Quality kept 100%" in main)
+check("join061: JoinerTest hardening coverage",
+      all(t in joiner_test for t in ["bufferSizingCapped", "freeSpaceMath",
+          "sarMismatchRefusesNoSqueeze", "verifyOutputNoCrush",
+          "friendlyErrorsPlain", "muxerCodecSupport"]))
+check("join061: still no encoder in join path",
+      "createEncoderByType" not in film and "MediaCodec.create" not in film
+      and "setVideoSize" not in film and "Bitmap" not in film)
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

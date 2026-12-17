@@ -1,5 +1,15 @@
-# FlowMobile (working title) — v0.6.0, local only
+# FlowMobile (working title) — v0.6.1
 
+v0.6.1 = joining hardening (Sheroz: clips must not crash the app
+and must not be crushed): bounded streaming buffer with sample cap,
+free-space gate before join/save, .part temp file renamed only after
+post-join verification (duration/resolution/rotation/fps/bytes read
+back — a crushed film is deleted, never saved), SAR/pixel-shape and
+muxer-codec prechecks, truncated-frame and timing-shift refusals,
+cancel separated from running (no double-join race), import blocked
+mid-join, rotation-safe join state, every failure (incl. OOM) becomes
+a plain message with the partial file deleted. Quality kept 100%:
+no compression, no resize, no crop, no squeeze.
 v0.6.0 = clip joining + gallery save (Sheroz approved): the More
 screen hosts a Clips/Join studio — import up to 5 downloaded clips
 in shot order, reorder/remove, per-clip duration/resolution/fps/

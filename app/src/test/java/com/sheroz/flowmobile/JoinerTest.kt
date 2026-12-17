@@ -1,6 +1,7 @@
 package com.sheroz.flowmobile
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -157,6 +158,82 @@ class JoinerTest {
             .length <= 60 + 1 + 13 + 4)
         assertEquals("Movies/FlowMobile", Joiner.GALLERY_RELATIVE_PATH)
         assertTrue(Joiner.galleryLocationText().contains("Movies"))
+    }
+
+    // --- v0.6.1 crash / no-crush guards ---
+
+    @Test fun bufferSizingCapped() {
+        assertEquals(Joiner.MIN_BUFFER_BYTES, Joiner.bufferCapacityFor(1000L))
+        assertEquals(5_000_000, Joiner.bufferCapacityFor(5_000_000L))
+        assertNull(Joiner.bufferCapacityFor(0L))
+        assertNull(Joiner.bufferCapacityFor(-5L))
+        // Corrupt/huge sample refuses instead of OOM-crashing.
+        assertNull(Joiner.bufferCapacityFor(Joiner.MAX_SAMPLE_BYTES + 1))
+        assertNull(Joiner.bufferCapacityFor(Long.MAX_VALUE))
+        // Untrusted container hint clamped both ways.
+        assertEquals(Joiner.MIN_BUFFER_BYTES, Joiner.initialBufferCapacity(0))
+        assertEquals(Joiner.MAX_INITIAL_BUFFER_BYTES,
+            Joiner.initialBufferCapacity(Int.MAX_VALUE))
+    }
+
+    @Test fun freeSpaceMath() {
+        val clips = listOf(10_000_000L, 10_000_000L)
+        assertTrue(Joiner.requiredFreeBytes(clips) > 20_000_000L)
+        assertTrue(Joiner.hasEnoughSpace(100_000_000L, clips))
+        assertTrue(!Joiner.hasEnoughSpace(20_000_000L, clips))
+        // Unknown sizes still demand real space.
+        assertTrue(Joiner.requiredFreeBytes(listOf(0L, 0L)) >= 64L * 1024 * 1024)
+    }
+
+    @Test fun sarMismatchRefusesNoSqueeze() {
+        val problems = Joiner.mismatches(listOf(
+            spec().copy(sarWidth = 1, sarHeight = 1),
+            spec().copy(sarWidth = 4, sarHeight = 3)))
+        assertTrue(problems.single().contains("squeeze"))
+        // Same ratio expressed differently is fine; unknown is fine.
+        assertTrue(Joiner.canJoin(listOf(
+            spec().copy(sarWidth = 2, sarHeight = 2),
+            spec().copy(sarWidth = 1, sarHeight = 1))))
+        assertTrue(Joiner.canJoin(listOf(spec(),
+            spec().copy(sarWidth = 4, sarHeight = 3))))
+    }
+
+    @Test fun muxerCodecSupport() {
+        assertNull(Joiner.muxerCanHold("video/avc", "audio/mp4a-latm", 26))
+        assertNull(Joiner.muxerCanHold("video/hevc", null, 29))
+        assertTrue(Joiner.muxerCanHold("video/hevc", null, 28) != null)
+        assertTrue(Joiner.muxerCanHold("video/x-vnd.on2.vp9", null, 34) != null)
+        assertTrue(Joiner.muxerCanHold("video/av01", null, 33) != null)
+        assertNull(Joiner.muxerCanHold("video/av01", null, 34))
+        assertTrue(Joiner.muxerCanHold("video/avc", "audio/opus", 34) != null)
+    }
+
+    @Test fun verifyOutputNoCrush() {
+        val ok = Joiner.verifyOutput(40_000_000L, 39_900_000L,
+            720, 1280, 720, 1280, 0, 0, 24, 24, 20_000_000L, 19_800_000L)
+        assertTrue(ok.ok); assertEquals(99, ok.sizePercent)
+        // Squeezed resolution fails.
+        assertTrue(!Joiner.verifyOutput(40_000_000L, 40_000_000L,
+            720, 1280, 720, 960, 0, 0, 24, 24, 20_000_000L, 19_800_000L).ok)
+        // Lost samples (size collapse) fails.
+        assertTrue(!Joiner.verifyOutput(40_000_000L, 40_000_000L,
+            720, 1280, 720, 1280, 0, 0, 24, 24, 20_000_000L, 5_000_000L).ok)
+        // Short duration fails; empty fails.
+        assertTrue(!Joiner.verifyOutput(40_000_000L, 20_000_000L,
+            720, 1280, 720, 1280, 0, 0, 24, 24, 20_000_000L, 19_000_000L).ok)
+        assertTrue(!Joiner.verifyOutput(40_000_000L, 40_000_000L,
+            720, 1280, 720, 1280, 0, 0, 24, 24, 20_000_000L, 0L).ok)
+    }
+
+    @Test fun friendlyErrorsPlain() {
+        assertTrue(Joiner.friendlyError("java.lang.OutOfMemoryError",
+            null, "a.mp4").contains("memory"))
+        assertTrue(Joiner.friendlyError("java.lang.SecurityException",
+            "denied", "a.mp4").contains("permission"))
+        assertTrue(Joiner.friendlyError("java.io.IOException",
+            "No space left on device", null).contains("storage"))
+        assertTrue(Joiner.friendlyError("java.io.FileNotFoundException",
+            null, "a.mp4").contains("missing"))
     }
 
     // --- display ---

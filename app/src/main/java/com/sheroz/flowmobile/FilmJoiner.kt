@@ -10,6 +10,7 @@ import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import java.io.File
@@ -18,7 +19,7 @@ import java.nio.ByteBuffer
 import java.util.Arrays
 
 /**
- * FlowMobile v0.6.0 — Android half of clip joining.
+ * FlowMobile v0.6.1 — Android half of clip joining.
  *
  * Lossless stream-copy concat: MediaExtractor reads compressed
  * samples from each downloaded clip, MediaMuxer writes them into one
@@ -52,7 +53,11 @@ object FilmJoiner {
         val file: File,
         val durationUs: Long,
         val sizeBytes: Long,
-        val nudgedUs: Long
+        val nudgedUs: Long,
+        val width: Int = 0,
+        val height: Int = 0,
+        /** Output bytes as % of clips combined (~100 = no crush). */
+        val sizePercent: Int = 100
     )
 
     data class SavedFilm(
@@ -68,6 +73,9 @@ object FilmJoiner {
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(context, uri, null)
+            if (extractor.trackCount == 0) throw JoinException(
+                "Clip \"$name\" has no readable tracks — it may be " +
+                    "damaged, still downloading, or not really a video.")
             var videoTrack = -1
             var audioTrack = -1
             var videoFormat: MediaFormat? = null
@@ -135,17 +143,20 @@ object FilmJoiner {
                     MediaFormat.KEY_SAMPLE_RATE, 0),
                 audioChannels = intKey(audioFormat,
                     MediaFormat.KEY_CHANNEL_COUNT, 0),
-                audioCsdHash = csdHash(audioFormat)
+                audioCsdHash = csdHash(audioFormat),
+                sarWidth = intKey(videoFormat, "sar-width", 0),
+                sarHeight = intKey(videoFormat, "sar-height", 0),
+                sizeBytes = clipSizeBytes(context, uri)
             )
             return Probed(spec, videoTrack, audioTrack, maxInput)
         } catch (e: JoinException) {
             throw e
-        } catch (e: Exception) {
-            throw JoinException("Could not read clip \"$name\": " +
-                "${e.message ?: e.javaClass.simpleName}. It may have " +
-                "been moved or deleted — remove it and import again.")
+        } catch (e: Throwable) {
+            // Even OutOfMemoryError becomes a plain message, never a crash.
+            throw JoinException(Joiner.friendlyError(
+                e.javaClass.name, e.message, name))
         } finally {
-            extractor.release()
+            try { extractor.release() } catch (e: Throwable) { }
         }
     }
 
@@ -190,6 +201,28 @@ object FilmJoiner {
         }
     }
 
+    /** Clip file size without loading it (0 = provider won't say). */
+    fun clipSizeBytes(context: Context, uri: Uri): Long {
+        try {
+            context.contentResolver.query(uri,
+                arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) {
+                    val size = c.getLong(0)
+                    if (size > 0L) return size
+                }
+            }
+        } catch (e: Throwable) { /* fall through */ }
+        return try {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use {
+                if (it.length > 0L) it.length else 0L
+            } ?: 0L
+        } catch (e: Throwable) { 0L }
+    }
+
+    private fun freeBytesAt(dir: File): Long = try {
+        StatFs(dir.absolutePath).availableBytes
+    } catch (e: Throwable) { Long.MAX_VALUE }
+
     // --- joining ---
 
     /**
@@ -206,125 +239,174 @@ object FilmJoiner {
         onProgress: (percent: Int, segment: Int, totalSegments: Int) -> Unit,
         isCancelled: () -> Boolean
     ): JoinResult {
-        require(uris.size == names.size) { "uris/names size mismatch" }
-        val probed = uris.mapIndexed { i, uri -> probe(context, uri, names[i]) }
-        val problems = Joiner.mismatches(probed.map { it.spec })
-        if (problems.isNotEmpty()) {
-            throw JoinException(problems.joinToString("\n") +
-                "\nNothing was joined and no file was created. " +
-                "FlowMobile joins losslessly only — it does not " +
-                "re-encode mismatched clips.")
-        }
-        val durations = probed.map { it.spec.durationUs }
-        val offsets = Joiner.segmentOffsetsUs(durations)
-        val totalUs = Joiner.totalDurationUs(durations)
-
-        // Peek each segment's first sample PTS per track (segment
-        // normalisation) and check the video starts on a keyframe,
-        // BEFORE creating any output file.
-        val segmentStarts = probed.mapIndexed { i, p ->
-            peekSegmentStart(context, uris[i], p)
-        }
-
-        outFile.parentFile?.mkdirs()
-        if (outFile.exists()) outFile.delete()
-
-        var muxer: MediaMuxer? = null
-        var muxerStarted = false
-        var success = false
-        val videoShifter = Joiner.MonotonicPts(
-            Joiner.videoMinStepUs(probed[0].spec.frameRate))
-        val audioShifter = Joiner.MonotonicPts(
-            Joiner.audioMinStepUs(probed[0].spec.audioSampleRate))
+        if (uris.size != names.size || uris.size < Joiner.MIN_CLIPS ||
+            uris.size > Joiner.MAX_CLIPS) throw JoinException(
+            "Import ${Joiner.MIN_CLIPS}–${Joiner.MAX_CLIPS} clips in " +
+                "film order, then join.")
+        // Write to a .part file; only a verified film is renamed to
+        // the real name. Process death mid-join can never leave a
+        // half film posing as finished, and a failed re-join never
+        // destroys the previous good film.
+        val partFile = File(outFile.parentFile, outFile.name + ".part")
         try {
-            muxer = MediaMuxer(outFile.absolutePath,
-                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            // Output track headers come from clip 1 (all clips verified
-            // to match it). Keep this extractor open until start().
-            val headerExtractor = MediaExtractor()
-            val outVideoTrack: Int
-            var outAudioTrack = -1
-            try {
-                headerExtractor.setDataSource(context, uris[0], null)
-                outVideoTrack = muxer.addTrack(
-                    headerExtractor.getTrackFormat(probed[0].videoTrack))
-                if (probed[0].audioTrack >= 0) {
-                    outAudioTrack = muxer.addTrack(
-                        headerExtractor.getTrackFormat(probed[0].audioTrack))
-                }
-                val rotation = probed[0].spec.rotationDeg
-                if (rotation == 90 || rotation == 180 || rotation == 270) {
-                    muxer.setOrientationHint(rotation)
-                }
-                muxer.start()
-                muxerStarted = true
-            } finally {
-                headerExtractor.release()
-            }
-
-            val activeMuxer = muxer
-                ?: throw JoinException("Join failed to start — nothing was saved.")
-            var lastPercent = -1
-            probed.forEachIndexed { segment, p ->
+            val probed = uris.mapIndexed { i, uri ->
                 if (isCancelled()) throw JoinException("Join cancelled.")
-                copySegment(
-                    context, uris[segment], p, activeMuxer,
-                    outVideoTrack, outAudioTrack,
-                    offsets[segment], segmentStarts[segment],
-                    videoShifter, audioShifter, isCancelled
-                ) { elapsedUs ->
-                    val doneUs = offsets[segment] + elapsedUs
-                    val percent = if (totalUs > 0)
-                        ((doneUs * 100L) / totalUs).toInt().coerceIn(0, 100)
-                    else 0
-                    if (percent != lastPercent) {
-                        lastPercent = percent
-                        onProgress(percent, segment + 1, probed.size)
-                    }
-                }
-                onProgress(
-                    ((offsets[segment] + durations[segment]) * 100L /
-                        totalUs).toInt().coerceIn(0, 100),
-                    segment + 1, probed.size)
+                probe(context, uri, names[i])
             }
-            activeMuxer.stop()
-            muxerStarted = false
-            success = true
-        } catch (e: JoinException) {
-            throw e
-        } catch (e: Exception) {
-            throw JoinException("Join failed while copying samples: " +
-                "${e.message ?: e.javaClass.simpleName}. No film was " +
-                "saved — your clips are unchanged.")
-        } finally {
-            try {
-                if (muxerStarted) muxer?.stop()
-            } catch (e: Exception) { /* already failing; file deleted below */ }
-            try { muxer?.release() } catch (e: Exception) { /* done */ }
-            if (!success && outFile.exists()) outFile.delete()
-        }
+            val problems = Joiner.mismatches(probed.map { it.spec })
+            if (problems.isNotEmpty()) {
+                throw JoinException(problems.joinToString("\n") +
+                    "\nNothing was joined and no file was created. " +
+                    "FlowMobile attaches clips exactly as downloaded " +
+                    "(quality kept 100%, no compression, no resize, no " +
+                    "squeeze) — mismatched clips refuse instead of " +
+                    "being crushed.")
+            }
+            Joiner.muxerCanHold(probed[0].spec.videoMime,
+                probed[0].spec.audioMime, Build.VERSION.SDK_INT)?.let {
+                throw JoinException("These clips cannot be attached " +
+                    "losslessly: $it. Nothing was saved.")
+            }
+            // Free-space gate BEFORE writing a byte.
+            val clipSizes = probed.map { it.spec.sizeBytes }
+            val parent = outFile.parentFile ?: context.filesDir
+            parent.mkdirs()
+            val free = freeBytesAt(parent)
+            if (!Joiner.hasEnoughSpace(free, clipSizes)) {
+                throw JoinException("Not enough free space to attach " +
+                    "these clips: need about " +
+                    "${Joiner.formatBytes(Joiner.requiredFreeBytes(clipSizes))}, " +
+                    "phone has ${Joiner.formatBytes(free)} free. " +
+                    "Free some space — nothing was saved.")
+            }
+            val durations = probed.map { it.spec.durationUs }
+            val offsets = Joiner.segmentOffsetsUs(durations)
+            val totalUs = Joiner.totalDurationUs(durations)
+            val segmentStarts = probed.mapIndexed { i, p ->
+                peekSegmentStart(context, uris[i], p)
+            }
+            if (partFile.exists()) partFile.delete()
 
-        // Verify before claiming success: real bytes + readable
-        // duration close to the sum of the clips.
-        val size = outFile.length()
-        if (size <= 0L) {
-            outFile.delete()
-            throw JoinException("Join produced an empty file — nothing " +
-                "was saved. Try again; if it repeats, re-download the clips.")
+            var muxer: MediaMuxer? = null
+            var muxerStarted = false
+            var muxed = false
+            val videoShifter = Joiner.MonotonicPts(
+                Joiner.videoMinStepUs(probed[0].spec.frameRate))
+            val audioShifter = Joiner.MonotonicPts(
+                Joiner.audioMinStepUs(probed[0].spec.audioSampleRate))
+            try {
+                muxer = MediaMuxer(partFile.absolutePath,
+                    MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                val headerExtractor = MediaExtractor()
+                val outVideoTrack: Int
+                var outAudioTrack = -1
+                try {
+                    headerExtractor.setDataSource(context, uris[0], null)
+                    try {
+                        outVideoTrack = muxer.addTrack(
+                            headerExtractor.getTrackFormat(probed[0].videoTrack))
+                        if (probed[0].audioTrack >= 0) {
+                            outAudioTrack = muxer.addTrack(
+                                headerExtractor.getTrackFormat(probed[0].audioTrack))
+                        }
+                    } catch (e: Throwable) {
+                        throw JoinException("This phone cannot store " +
+                            "these clips' codec in an MP4 film " +
+                            "(${probed[0].spec.videoMime}). Nothing was saved.")
+                    }
+                    val rotation = probed[0].spec.rotationDeg
+                    if (rotation == 90 || rotation == 180 || rotation == 270) {
+                        muxer.setOrientationHint(rotation)
+                    }
+                    muxer.start()
+                    muxerStarted = true
+                } finally {
+                    try { headerExtractor.release() } catch (e: Throwable) { }
+                }
+                val activeMuxer = muxer ?: throw JoinException(
+                    "Join failed to start — nothing was saved.")
+                var lastPercent = -1
+                probed.forEachIndexed { segment, p ->
+                    if (isCancelled()) throw JoinException("Join cancelled.")
+                    copySegment(
+                        context, uris[segment], p, activeMuxer,
+                        outVideoTrack, outAudioTrack,
+                        offsets[segment], segmentStarts[segment],
+                        videoShifter, audioShifter, isCancelled
+                    ) { elapsedUs ->
+                        val doneUs = offsets[segment] + elapsedUs
+                        val percent = if (totalUs > 0)
+                            ((doneUs * 100L) / totalUs).toInt().coerceIn(0, 100)
+                        else 0
+                        if (percent != lastPercent) {
+                            lastPercent = percent
+                            onProgress(percent, segment + 1, probed.size)
+                        }
+                    }
+                    onProgress(
+                        ((offsets[segment] + durations[segment]) * 100L /
+                            totalUs).toInt().coerceIn(0, 100),
+                        segment + 1, probed.size)
+                }
+                activeMuxer.stop()
+                muxerStarted = false
+                muxed = true
+            } finally {
+                try { if (muxerStarted) muxer?.stop() }
+                catch (e: Throwable) { }
+                try { muxer?.release() } catch (e: Throwable) { }
+                if (!muxed && partFile.exists()) partFile.delete()
+            }
+
+            // No-crush verification: read the film back and prove
+            // duration/resolution/rotation/fps/bytes survived.
+            val outSpec = try {
+                probe(context, Uri.fromFile(partFile), outFile.name).spec
+            } catch (e: Throwable) { null }
+            val inputBytes = clipSizes.filter { it > 0L }.sum()
+            val verify = Joiner.verifyOutput(
+                expectedDurationUs = totalUs,
+                actualDurationUs = outSpec?.durationUs ?: 0L,
+                expectedWidth = probed[0].spec.width,
+                expectedHeight = probed[0].spec.height,
+                actualWidth = outSpec?.width ?: 0,
+                actualHeight = outSpec?.height ?: 0,
+                expectedRotationDeg = probed[0].spec.rotationDeg,
+                actualRotationDeg = outSpec?.rotationDeg ?: -1,
+                expectedFps = probed[0].spec.frameRate,
+                actualFps = outSpec?.frameRate ?: 0,
+                inputBytes = inputBytes,
+                outputBytes = partFile.length()
+            )
+            if (!verify.ok) {
+                partFile.delete()
+                throw JoinException("Joined film failed the quality " +
+                    "check (" + verify.problems.joinToString("; ") +
+                    ") — it was deleted instead of saved crushed.")
+            }
+            if (outFile.exists()) outFile.delete()
+            if (!partFile.renameTo(outFile)) {
+                partFile.delete()
+                throw JoinException("Could not finish saving the " +
+                    "joined film — nothing was saved. Try again.")
+            }
+            onProgress(100, probed.size, probed.size)
+            return JoinResult(outFile, outSpec?.durationUs ?: totalUs,
+                outFile.length(),
+                maxOf(videoShifter.totalShiftUs, audioShifter.totalShiftUs),
+                probed[0].spec.width, probed[0].spec.height,
+                verify.sizePercent)
+        } catch (e: JoinException) {
+            if (partFile.exists()) partFile.delete()
+            throw e
+        } catch (e: Throwable) {
+            // Crash-proof: OOM, native muxer errors, revoked URI
+            // permission mid-join — all become one plain message,
+            // partial file deleted, clips untouched.
+            if (partFile.exists()) partFile.delete()
+            throw JoinException(Joiner.friendlyError(
+                e.javaClass.name, e.message, null))
         }
-        val verifiedUs = readDurationUs(context, Uri.fromFile(outFile))
-        val toleranceUs = maxOf(1_500_000L, totalUs / 10L)
-        if (verifiedUs <= 0L ||
-            kotlin.math.abs(verifiedUs - totalUs) > toleranceUs) {
-            outFile.delete()
-            throw JoinException("Joined file failed verification " +
-                "(expected about ${Joiner.formatDurationUs(totalUs)}, " +
-                "read back ${Joiner.formatDurationUs(verifiedUs)}) — " +
-                "it was deleted instead of saved broken.")
-        }
-        onProgress(100, probed.size, probed.size)
-        return JoinResult(outFile, verifiedUs, size,
-            maxOf(videoShifter.totalShiftUs, audioShifter.totalShiftUs))
     }
 
     /** Earliest first-sample PTS across the segment's tracks. Also
@@ -370,8 +452,13 @@ object FilmJoiner {
                 "Clip \"${probed.spec.name}\" has no readable video " +
                     "samples — the file may be damaged.")
             return minOf(videoPts, firstAudioPts ?: videoPts)
+        } catch (e: JoinException) {
+            throw e
+        } catch (e: Throwable) {
+            throw JoinException(Joiner.friendlyError(
+                e.javaClass.name, e.message, probed.spec.name))
         } finally {
-            extractor.release()
+            try { extractor.release() } catch (e: Throwable) { }
         }
     }
 
@@ -394,8 +481,11 @@ object FilmJoiner {
             extractor.setDataSource(context, uri, null)
             extractor.selectTrack(probed.videoTrack)
             if (probed.audioTrack >= 0) extractor.selectTrack(probed.audioTrack)
-            var buffer = ByteBuffer.allocate(
-                maxOf(1 shl 20, probed.maxInputSize))
+            // Bounded streaming buffer: hint clamped, grows only to a
+            // real sample size, hard cap — a corrupt 4K clip cannot
+            // OOM-crash the app. Whole clips are never loaded in RAM.
+            var buffer = ByteBuffer.allocateDirect(
+                Joiner.initialBufferCapacity(probed.maxInputSize))
             val info = MediaCodec.BufferInfo()
             var samples = 0
             while (true) {
@@ -415,17 +505,33 @@ object FilmJoiner {
                         "safely — nothing was saved.")
                 }
                 val sampleSize = extractor.sampleSize
-                if (sampleSize > buffer.capacity()) {
-                    buffer = ByteBuffer.allocate(sampleSize.toInt())
+                val needed = Joiner.bufferCapacityFor(sampleSize)
+                    ?: throw JoinException(
+                        "Clip \"${probed.spec.name}\" has a damaged or " +
+                            "oversized frame (${Joiner.formatBytes(sampleSize)}) " +
+                            "— attaching stopped safely, nothing was saved.")
+                if (needed > buffer.capacity()) {
+                    buffer = ByteBuffer.allocateDirect(needed)
                 }
                 buffer.clear()
                 val read = extractor.readSampleData(buffer, 0)
                 if (read < 0) break
+                if (read.toLong() != sampleSize) throw JoinException(
+                    "Clip \"${probed.spec.name}\" ended mid-frame — " +
+                        "the file is truncated. Re-download it; " +
+                        "nothing was saved.")
                 val rawPts = Joiner.outputPtsUs(
                     segmentOffsetUs, segmentStartUs, extractor.sampleTime)
                 val isVideo = track == probed.videoTrack
                 val outPts = if (isVideo) videoShifter.next(rawPts)
                     else audioShifter.next(rawPts)
+                if (videoShifter.totalShiftUs > Joiner.MAX_PTS_SHIFT_US ||
+                    audioShifter.totalShiftUs > Joiner.MAX_PTS_SHIFT_US)
+                    throw JoinException(
+                        "Clip \"${probed.spec.name}\" uses frame timing " +
+                            "that cannot be attached without shifting " +
+                            "sound/picture — refusing instead of " +
+                            "crushing the timing. Nothing was saved.")
                 info.set(0, read, outPts,
                     if (flags and MediaExtractor.SAMPLE_FLAG_SYNC != 0)
                         MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
@@ -440,8 +546,13 @@ object FilmJoiner {
             if (samples == 0) throw JoinException(
                 "Clip \"${probed.spec.name}\" produced no samples — " +
                     "the file may be damaged. Nothing was saved.")
+        } catch (e: JoinException) {
+            throw e
+        } catch (e: Throwable) {
+            throw JoinException(Joiner.friendlyError(
+                e.javaClass.name, e.message, probed.spec.name))
         } finally {
-            extractor.release()
+            try { extractor.release() } catch (e: Throwable) { }
         }
     }
 
@@ -477,10 +588,26 @@ object FilmJoiner {
         if (!file.exists() || file.length() <= 0L) {
             throw JoinException("Joined film file is missing — join again first.")
         }
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            saveViaMediaStore(context, file, displayName)
-        } else {
-            saveToAppMovies(context, file, displayName)
+        // Gallery save copies the film — check space first so it
+        // cannot die half-written and leave a ghost gallery row.
+        val free = freeBytesAt(Environment.getDataDirectory())
+        if (free < file.length() + 8L * 1024 * 1024) {
+            throw JoinException("Not enough free space to save the " +
+                "film to gallery: need " +
+                "${Joiner.formatBytes(file.length())}, phone has " +
+                "${Joiner.formatBytes(free)} free.")
+        }
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                saveViaMediaStore(context, file, displayName)
+            } else {
+                saveToAppMovies(context, file, displayName)
+            }
+        } catch (e: JoinException) {
+            throw e
+        } catch (e: Throwable) {
+            throw JoinException(Joiner.friendlyError(
+                e.javaClass.name, e.message, null))
         }
     }
 
@@ -505,7 +632,7 @@ object FilmJoiner {
                 ?: throw JoinException("Gallery would not open the new " +
                     "film for writing — nothing was saved.")
             out.use { output ->
-                FileInputStream(file).use { input -> input.copyTo(output) }
+                FileInputStream(file).use { input -> input.copyTo(output, 256 * 1024) }
             }
             val publish = ContentValues().apply {
                 put(MediaStore.Video.Media.IS_PENDING, 0)
@@ -514,12 +641,13 @@ object FilmJoiner {
                 throw JoinException("Gallery would not publish the film — " +
                     "nothing was saved.")
             }
-        } catch (e: Exception) {
-            try { resolver.delete(uri, null, null) } catch (ignored: Exception) { }
+        } catch (e: Throwable) {
+            // IS_PENDING row always cleaned up — no ghost gallery film.
+            try { resolver.delete(uri, null, null) } catch (ignored: Throwable) { }
             if (e is JoinException) throw e
-            throw JoinException("Saving to gallery failed: " +
-                "${e.message ?: e.javaClass.simpleName}. The joined film " +
-                "is still in FlowMobile — try Save again.")
+            throw JoinException(Joiner.friendlyError(
+                e.javaClass.name, e.message, null) +
+                " The joined film is still in FlowMobile — try Save again.")
         }
         // Verify what actually landed (MediaStore may rename on clash).
         var actualName = displayName
@@ -537,10 +665,12 @@ object FilmJoiner {
                 }
             }
         } catch (e: Exception) { /* verify is best-effort after publish */ }
-        if (actualSize in 1 until file.length()) {
-            throw JoinException("Gallery copy looks incomplete " +
-                "($actualSize of ${file.length()} bytes) — delete it " +
-                "from the gallery and Save again.")
+        if (actualSize > 0L && actualSize != file.length()) {
+            // Never leave a crushed/incomplete film in the gallery.
+            try { resolver.delete(uri, null, null) } catch (e: Throwable) { }
+            throw JoinException("Gallery copy was incomplete " +
+                "($actualSize of ${file.length()} bytes) and was " +
+                "removed — check free space and Save again.")
         }
         return SavedFilm(uri, actualName,
             "Gallery → ${actualPath.trim('/')}", inGallery = true)
@@ -557,18 +687,20 @@ object FilmJoiner {
         }
         var dest = File(dir, displayName)
         var n = 1
-        while (dest.exists() && dest.length() != file.length()) {
+        while (dest.exists()) {
             val stem = displayName.removeSuffix(".mp4")
             dest = File(dir, "${stem}_$n.mp4")
             n++
         }
         try {
             FileInputStream(file).use { input ->
-                dest.outputStream().use { output -> input.copyTo(output) }
+                dest.outputStream().use { output ->
+                    input.copyTo(output, 256 * 1024) }
             }
-        } catch (e: Exception) {
-            throw JoinException("Saving failed: " +
-                "${e.message ?: e.javaClass.simpleName}.")
+        } catch (e: Throwable) {
+            if (dest.exists()) dest.delete()
+            throw JoinException(Joiner.friendlyError(
+                e.javaClass.name, e.message, null))
         }
         if (dest.length() != file.length()) {
             dest.delete()
