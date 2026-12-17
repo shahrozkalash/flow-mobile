@@ -51,7 +51,7 @@ class PlannerTest {
                 assertTrue("Camera:" in shot.script)
                 val promptWords = words(shot.videoPrompt)
                 assertTrue("$topic shot ${shot.index} prompt $promptWords words",
-                    promptWords in 110..200)
+                    promptWords in 110..260)
             }
             val lower = p.script.lowercase()
             for (phrase in Planner.BANNED_PHRASES) {
@@ -119,6 +119,52 @@ class PlannerTest {
         assertNotEquals(a.script, b.script)
         assertEquals(b.script, b2.script)
         assertEquals(1, b.seedOffset)
+    }
+
+    @Test fun detailedCharacterCardEveryScene() {
+        // v0.6.3: Flow does not understand "same character" — full
+        // detailed card verbatim in every image+video prompt.
+        val sana = Planner.plan(
+            "a haunted haveli at night, a girl hears a door open upstairs",
+            "", "cinematic", "9:16", seedOffset = 1)
+        assertTrue(sana.characterCard.startsWith("Sana, 12-year-old girl"))
+        for (k in listOf("cm,", "skin", "face", "eyes", "brows", "nose",
+                "lips", "hair", "school shirt", "trousers", "shoes",
+                "birthmark", "voice")) {
+            assertTrue("card missing $k", k in sana.characterCard)
+        }
+        assertTrue(sana.shots.all {
+            sana.characterCard in it.videoPrompt &&
+                sana.characterCard in it.imagePrompt &&
+                sana.placeCard in it.videoPrompt &&
+                "different person" in it.videoPrompt &&
+                "changed outfit" in it.videoPrompt &&
+                words(it.videoPrompt) <= 260 && words(it.imagePrompt) <= 240 &&
+                "Visual lock:" in it.script
+        })
+        assertTrue("same main character" !in sana.script)
+        assertTrue(sana.supportingCard in sana.bible)
+        assertTrue(sana.supportingCard.split(",")[0] != "Sana")
+    }
+
+    @Test fun userLockPreservedAndFilledAnimalRobotCards() {
+        val boy = Planner.plan("a boy wants to fly",
+            "12-year-old boy, red jacket, short black hair", "cinematic", "9:16")
+        assertTrue(boy.characterCard.startsWith(
+            "12-year-old boy, red jacket, short black hair;"))
+        assertTrue("shoes" in boy.characterCard)
+        val monkey = Planner.plan("a monkey who steals a phone in a busy market")
+        for (k in listOf("monkey", "cm", "fur", "ears", "tail", "eyes", "paws")) {
+            assertTrue("animal card missing $k", k in monkey.characterCard)
+        }
+        val robot = Planner.plan("a small robot who learns to cook")
+        for (k in listOf("robot", "body", "head", "eyes", "light", "voice")) {
+            assertTrue("robot card missing $k", k in robot.characterCard)
+        }
+        assertTrue(monkey.shots.all {
+            monkey.characterCard in it.videoPrompt &&
+                words(it.videoPrompt) <= 260
+        })
     }
 
     @Test fun seededDeterminismAndVariation() {

@@ -51,7 +51,7 @@ check("unknown status resets", next_status("bogus") == "planned")
 kt = (ROOT / "app/src/main/java/com/sheroz/flowmobile/Planner.kt").read_text()
 main = (ROOT / "app/src/main/java/com/sheroz/flowmobile/MainActivity.kt").read_text()
 for token in ["SHOT_COUNT = 5", "DAILY_FREE_CREDITS = 50", "CREDITS_PER_CLIP = 10",
-              "SECONDS_PER_CLIP = 8", "Character lock:", "Style lock:"]:
+              "SECONDS_PER_CLIP = 8", "Character:", "Style:", "VIDEO_PROMPT_CAP = 260", "IMAGE_PROMPT_CAP = 240"]:
     check(f"Planner.kt contains {token!r}", token in kt)
 check("Planner.kt has 10 kinds incl horror/romance/sports",
       all(f'"{k}" to KindCfg(' in kt for k in
@@ -92,9 +92,9 @@ check("config flagReportViewIds", "flagReportViewIds" in config)
 check("config flagRetrieveInteractiveWindows (keyboard-open layout)",
       "flagRetrieveInteractiveWindows" in config)
 check("service finds Flow window under keyboard", "flowRoot()" in svc and "windows.firstNotNullOfOrNull" in svc)
-check("version 0.6.2 / versionCode 13",
-      'versionName = "0.6.2"' in (ROOT / "app/build.gradle.kts").read_text()
-      and "versionCode = 13" in (ROOT / "app/build.gradle.kts").read_text())
+check("version 0.6.3 / versionCode 14",
+      'versionName = "0.6.3"' in (ROOT / "app/build.gradle.kts").read_text()
+      and "versionCode = 14" in (ROOT / "app/build.gradle.kts").read_text())
 check("service guarded by BIND_ACCESSIBILITY_SERVICE",
       'android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"' in manifest)
 check("only launcher + accessibility service exported, no receiver",
@@ -307,8 +307,8 @@ check("Omni alone never confirms video mode",
       "Omni alone never confirms" in svc
       and "labels.any { AutoRun.isVeoModelLabel(it) }" in svc)
 check("x1 enforced, x2/x3/x4 multiply warning",
-      "isOutputCountLabel" in auto and 'normalizeLabel(nodeLabel(it)) == "x1"' in svc
-      and "output x1" in svc and "x2/x3/x4 would multiply credits" in svc)
+      "isOutputCountLabel" in auto and 'sheetSegmentCandidate(nodes, "x1")' in svc
+      and "output x1" in svc and "multiply credits" in svc)
 check("aspect select: plan aspect flows arm->queue->sheet",
       "aspect: String = \"9:16\"" in auto and "project?.aspect ?: aspect" in main
       and "isAspectLabel" in auto and "aspect ${q.aspect}" in svc
@@ -323,7 +323,8 @@ check("sheet guard: open outside settings never fill/submit",
       and svc.index("isSettingsSheetPresent(labels, activePrompt(shot))") < svc.index("when (q.phase)"))
 check("sheet closed + verified gone before fill/submit",
       "SETTINGS_STEP_CLOSE_SHEET" in svc and "sheet closed: Veo 3.1 - Lite, x1" in svc
-      and "GLOBAL_ACTION_BACK" in svc and "findSheetClose" in svc)
+      and "GLOBAL_ACTION_BACK" in svc and "Back-only" in svc
+      and "findSheetClose" not in svc)
 check("geometric arrow excludes sheet nodes",
       "Sheet-open guard: arrow search never runs through sheet nodes" in svc
       and "SETTINGS_SHEET_PHRASE in AutoRun.normalizeLabel" in svc)
@@ -377,7 +378,8 @@ for topic, lock, style in sample_topics:
     check(f"locks verbatim + prompt bounds: {topic[:32]}",
           all(lock in s["video_prompt"] and lock in s["image_prompt"]
               and style in s["video_prompt"]
-              and 110 <= len(s["video_prompt"].split()) <= 200 for s in sp["shots"]))
+              and 110 <= len(s["video_prompt"].split()) <= 260
+              and len(s["image_prompt"].split()) <= 240 for s in sp["shots"]))
     check(f"no banned AI-cliche phrases: {topic[:32]}",
           not any(b in sp["script"].lower() for b in BANNED_PHRASES))
     dialogue_text = " ".join(d["line"] for s in sp["shots"] for d in s["dialogue"])
@@ -457,10 +459,13 @@ check("seed from topic only: lock edit does not recast",
       plan("a boy wants to fly", "red jacket")["title"]
       == plan("a boy wants to fly", "blue jacket")["title"])
 check("prompt hard cap with huge lock",
-      all(len(sh["video_prompt"].split()) <= 200
+      all(len(sh["video_prompt"].split()) <= 260
+          and len(sh["image_prompt"].split()) <= 240
           for sh in plan("monkey in market", "word " * 150)["shots"]))
-check("custom lock name + pronouns win",
-      "Script name: Zara" in plan("a boy wants to fly",
+check("custom lock name + pronouns win, filled not contradicted",
+      "Zara, 70-year-old woman, silver hijab" in plan("a boy wants to fly",
+          "Zara, 70-year-old woman, silver hijab")["character_card"]
+      and "kept verbatim" in plan("a boy wants to fly",
           "Zara, 70-year-old woman, silver hijab")["bible"])
 check("animal negative prompt is species-aware",
       "No extra legs" in plan("cat")["shots"][0]["video_prompt"])
@@ -505,7 +510,8 @@ check("sustained-gone completion for image/download branches",
 check("collect depth-capped, tick catches Throwable",
       "collectDepth" in svc and "catch (e: Throwable)" in svc)
 check("image sheet count fall-through closed",
-      "image output x1 is not uniquely tappable" in svc)
+      "output x1 could not be found" in svc
+      and "tapping x1 once inside the sheet" in svc)
 
 # --- v0.4.0 slot-engine measured gates (deep-audit C5/M12 fix) ---
 # Topic-match definition: the four slot keywords (hero noun, goal verb,
@@ -598,8 +604,8 @@ check("bible-beat consistency: place/prop/time match every shot",
           for gp in (plan(t) for t in gate_topics)))
 check("dialogue fits 8s (<=16 words/line) + prompt caps",
       all(len(sh["dialogue"][0]["line"].split()) <= 16
-          and len(sh["video_prompt"].split()) <= 200
-          and len(sh["image_prompt"].split()) <= 180
+          and len(sh["video_prompt"].split()) <= 260
+          and len(sh["image_prompt"].split()) <= 240
           for t in gate_topics for sh in plan(t)["shots"]))
 check("no banned phrases across gate topics",
       not any(b in plan(t)["script"].lower()
@@ -657,7 +663,7 @@ for name, token, src in [
     ("veo lite only", '"veo 3.1 lite"', auto),
     ("animate photo removed", '"animate photo", "turn' not in auto, None),
     ("window discipline IME", "TYPE_INPUT_METHOD", svc),
-    ("sheet close labelled only", "Labelled X/Close only", svc),
+    ("sheet close Back only", "Back-only close: composer X is never tapped", svc),
     ("no gesture submit", "allowGesture = false", svc),
     ("sticky STOP", "Sticky STOP bar", main),
     ("safety gate UI", "Planner.safetyRefusal", main),
@@ -856,6 +862,134 @@ check("join061: JoinerTest hardening coverage",
 check("join061: still no encoder in join path",
       "createEncoderByType" not in film and "MediaCodec.create" not in film
       and "setVideoSize" not in film and "Bitmap" not in film)
+
+# --- v0.6.3 detailed character in EVERY scene + icon + sheet fix ---
+import re as _re
+_card_topics = [
+    "a monkey who steals a phone in a busy market",
+    "a boy from a mountain village who flies a kite",
+    "a haunted haveli at night, a girl hears a door open upstairs",
+    "a cricket final, last over, a young batsman needs six runs",
+    "a small robot who learns to cook",
+    "two strangers share tea at a station stall and fall in love",
+    "a dolphin guides a fishing boat home",
+    "a bus driver in the city at night",
+    "a river in the forest after rain",
+    "a man who keeps missing the same bus",
+]
+def _card_ok(topic, lock="", off=0):
+    gp = plan(topic, lock, seed_offset=off)
+    card = gp["character_card"]
+    return gp, card, all(
+        card in sh["video_prompt"] and card in sh["image_prompt"]
+        and gp["place_card"] in sh["video_prompt"]
+        and gp["place_card"] in sh["image_prompt"]
+        and sh["dialogue"][0]["line"] in sh["video_prompt"]
+        and len(sh["video_prompt"].split()) <= 260
+        and len(sh["image_prompt"].split()) <= 240
+        and "different person" in sh["video_prompt"]
+        and "changed face" in sh["video_prompt"]
+        and "changed hairstyle" in sh["video_prompt"]
+        and "changed outfit" in sh["video_prompt"]
+        and "extra people" in sh["video_prompt"]
+        for sh in gp["shots"])
+check("v063: full card+place verbatim every prompt, caps, negatives (all kinds)",
+      all(_card_ok(t, off=o)[2] for t in _card_topics for o in (0, 1)))
+check("v063: no generic-only lock anywhere",
+      all("same main character" not in plan(t)["script"]
+          and "same face, same clothes" not in plan(t)["script"]
+          and "Look (locked every shot)" not in plan(t)["bible"]
+          for t in _card_topics)
+      and "same main character" not in kt)
+_sana = plan("a haunted haveli at night, a girl hears a door open upstairs",
+             seed_offset=1)
+check("v063: Sana detailed card age/hair/outfit/shoes/mark/voice",
+      _sana["character_card"].startswith("Sana, 12-year-old girl")
+      and all(k in _sana["character_card"] for k in
+              ["cm,", "skin", "face", "eyes", "brows", "nose", "lips",
+               "hair", "school shirt", "trousers", "shoes", "earrings",
+               "birthmark", "voice", "nervous"])
+      and 55 <= len(_sana["character_card"].split()) <= 80)
+check("v063: bible protagonist+supporting full cards, visual reminder per shot",
+      _sana["character_card"] in _sana["bible"]
+      and _sana["supporting_card"] in _sana["bible"]
+      and "SUPPORTING CHARACTER:" in _sana["bible"]
+      and all("Visual lock:" in sh["script"] for sh in _sana["shots"]))
+check("v063: supporting distinct name/hair/outfit colours",
+      _sana["supporting_card"].split(",")[0] != "Sana"
+      and "grey hair" in _sana["supporting_card"]
+      and "cream" in _sana["supporting_card"])
+check("v063: user lock verbatim + filled, no contradiction",
+      plan("a boy wants to fly", "12-year-old boy, red jacket, short black hair")
+      ["character_card"].startswith(
+          "12-year-old boy, red jacket, short black hair;")
+      and "shoes" in plan("a boy wants to fly",
+          "12-year-old boy, red jacket, short black hair")["character_card"]
+      and plan("a boy wants to fly",
+          "12-year-old boy, red jacket, short black hair")
+          ["character_card"].count("hair") == 1)
+check("v063: animal card species/size/fur/ears/tail/marking/eyes",
+      all(k in plan("a monkey who steals a phone in a busy market")
+          ["character_card"] for k in
+          ["monkey", "cm", "fur", "ears", "tail", "eyes", "paws"]))
+check("v063: robot card body/head/eyes/limbs/lights/damage/voice",
+      all(k in plan("a small robot who learns to cook")["character_card"]
+          for k in ["robot", "cm", "body", "head", "eyes", "hands",
+                    "light", "voice"])
+      and any(k in plan("a small robot who learns to cook")["character_card"]
+              for k in ["scratch", "dent", "dust", "loose", "crack"]))
+check("v063: deterministic card, seed changes card",
+      plan(_card_topics[2], seed_offset=1)["character_card"]
+      == _sana["character_card"]
+      and plan(_card_topics[2], seed_offset=0)["character_card"]
+      != _sana["character_card"])
+check("v063: drift guard card pools/caps in Kotlin",
+      all(k in kt for k in ["CARD_COLOURS", "CARD_HAIR_FEMALE",
+          "CARD_OUTFITS_SPORTS", "CARD_ANIMAL_FURS", "CARD_ROBOT_BODIES",
+          "humanCard", "animalCard", "robotCard", "supportingCard",
+          "compactPromptText", "different person, changed face"]))
+_design = (ROOT / "app/src/main/java/com/sheroz/flowmobile/Design.kt").read_text()
+check("v063: bible label stacked, no fixed 92dp column overlap",
+      "dp(ctx, 92)" not in _design and "Orientation.VERTICAL" in _design
+      or "LinearLayout.VERTICAL" in _design)
+check("v063: manifest launcher icon + roundIcon wired",
+      'android:icon="@mipmap/ic_launcher"' in manifest
+      and 'android:roundIcon="@mipmap/ic_launcher_round"' in manifest)
+for _icon in ["app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
+              "app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml",
+              "app/src/main/res/drawable/ic_launcher_foreground.xml",
+              "app/src/main/res/drawable/ic_launcher_background.xml",
+              "app/src/main/res/drawable/ic_launcher_monochrome.xml",
+              "app/src/main/res/drawable/ic_launcher_legacy.xml"]:
+    _xml = (ROOT / _icon).read_text()
+    ET.fromstring(_xml)
+    check(f"v063: icon layer parses {_icon.split('/')[-1]}", True)
+check("v063: adaptive icon layers + monochrome referenced",
+      all(k in (ROOT / "app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml")
+          .read_text() for k in ["ic_launcher_background",
+              "ic_launcher_foreground", "ic_launcher_monochrome"]))
+_preview = ROOT / "icon-preview.png"
+check("v063: icon-preview.png 512px PNG in repo root",
+      _preview.exists() and _preview.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+      and int.from_bytes(_preview.read_bytes()[16:20], "big") == 512)
+check("v063: sheet header joined scan, 0 credits parses (free image)",
+      "joinedLabels" in auto and "parseSettingsHeaderCredits" in auto
+      and "headerCredits > 0 && !q.imageCreditsConfirmed" in svc)
+check("v063: sheet close Back-only, composer X never tapped",
+      "findSheetClose" not in svc and "Back-only" in svc
+      and "backInFlow()" in svc)
+check("v063: segment tap inside sheet, duplicates no dead-stop",
+      "sheetSegmentCandidate" in svc
+      and "not uniquely tappable in the" not in svc)
+check("v063: Back-closed composer reopened via Create once",
+      "sheetReopenTapped" in svc and "sheetReopenTapped" in auto
+      and "no re-check loop" in svc)
+check("v063: sheet stop records reason + sheet labels in Live Status",
+      "stopSheet" in svc and "sheetDiagnostics" in auto
+      and "Sheet labels seen:" in auto)
+check("v063: Omni in image sheet stops, Nano+header proof",
+      "Omni is showing in the Image-mode" in svc)
+
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

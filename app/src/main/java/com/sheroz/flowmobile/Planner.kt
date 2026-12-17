@@ -56,7 +56,11 @@ data class ProjectPlan(
     val bible: String = "",
     val script: String = story,
     val kind: String = "drama",
-    val seedOffset: Int = 0
+    val seedOffset: Int = 0,
+    val characterCard: String = "",
+    val supportingCard: String = "",
+    val placeCard: String = "",
+    val visualReminder: String = ""
 ) {
     val totalCredits: Int get() = shots.sumOf { it.credits }
     val totalSeconds: Int get() = shots.sumOf { it.seconds }
@@ -65,9 +69,11 @@ data class ProjectPlan(
 object Planner {
     const val DAILY_FREE_CREDITS = 50
     const val SHOT_COUNT = 5
-    const val DEFAULT_CHARACTER = "the same main character in every shot, same face, same clothes, same hairstyle"
-    const val DEFAULT_STYLE = "cinematic, warm natural light, realistic, consistent colour grade"
-    const val NEGATIVE = "Avoid: changing face, changing clothes, extra fingers, distorted hands, text, watermark, logo."
+    const val DEFAULT_CHARACTER = ""
+    const val DEFAULT_STYLE = "cinematic, warm natural light, realistic"
+    const val VIDEO_PROMPT_CAP = 260
+    const val IMAGE_PROMPT_CAP = 240
+    const val NEGATIVE = "Avoid: different person, changed face, changed hairstyle, changed outfit, unlisted extra people, extra fingers, distorted hands, text, watermark, logo."
 
     val BANNED_PHRASES = listOf(
         "delve",
@@ -142,6 +148,392 @@ object Planner {
         "comedy" to listOf("funny" to 3, "comedy" to 3, "monkey" to 2, "cat" to 1, "goat" to 1),
         "adventure" to listOf("mountain" to 2, "river" to 2, "village" to 1, "travel" to 2, "climb" to 1, "fly" to 1, "sea" to 1)
     )
+    // --- detailed character cards (v0.6.3; mirror tools/planner.py) ---
+    data class CharacterCard(val card: String, val reminder: String,
+        val hair: String, val top: String, val age: Int?,
+        val gender: String, val name: String)
+    private val CARD_ACCESSORIES_FEMALE = listOf("thin silver bangle, right wrist", "small gold stud earrings", "black hair tie, left wrist", "silver ring, right hand")
+    private val CARD_ACCESSORIES_MALE = listOf("black digital watch, left wrist", "brown leather bracelet, right wrist", "silver ring, left hand", "dark-blue cap in one hand")
+    private val CARD_BROWS = listOf("straight black", "softly arched black", "thick dark-brown", "neat dark-brown")
+    private val CARD_COLOURS = listOf("mustard-yellow", "maroon", "teal", "rust-orange", "deep-green", "navy-blue", "cream", "charcoal-grey", "brick-red", "sky-blue", "olive-green", "plum-purple", "white", "black", "brown", "grey", "red", "blue", "green", "yellow", "orange", "pink")
+    private val CARD_EYES = listOf("dark-brown almond", "black round", "hazel almond", "dark-brown deep-set", "black almond")
+    private val CARD_FACE = listOf("oval", "round", "long oval", "soft square", "heart-shaped")
+    private val CARD_FACIAL_HAIR = listOf("clean-shaven", "short black beard and moustache", "light black stubble", "neat moustache, clean-shaven cheeks")
+    private val CARD_GESTURES = listOf("tugs one sleeve when thinking", "taps two fingers on thumb when deciding", "pushes hair back when nervous", "folds then unfolds arms before answering", "looks down, smiles before honest answers")
+    private val CARD_HAIR_FEMALE = listOf("waist-length black braid, centre parting", "shoulder-length wavy dark-brown hair, side parting", "long black high ponytail, centre parting", "chest-length straight black hair behind both ears", "long dark-brown twin braids, centre parting")
+    private val CARD_HAIR_MALE = listOf("short black hair, left parting", "cropped black hair, short fringe", "thick wavy black hair swept back", "short dark-brown hair, right parting", "close-cropped black hair, neat hairline")
+    private val CARD_HAIR_OLD_FEMALE = listOf("silver-grey low bun, centre parting", "white-streaked black long braid", "grey hair in a neat bun")
+    private val CARD_HAIR_OLD_MALE = listOf("short silver-grey hair, left parting", "thin grey hair combed back", "cropped white hair, neat hairline")
+    private val CARD_LIPS = listOf("natural full", "medium natural", "full", "thin natural")
+    private val CARD_MARKS = listOf("small mole below left eye", "faint scar through right eyebrow", "light freckles across nose and cheeks", "small mole, right cheek", "tiny birthmark, left chin")
+    private val CARD_NOSE = listOf("small straight", "straight medium", "broad rounded", "narrow straight")
+    private val CARD_OUTFITS_CHILD_FEMALE = listOf(Triple("mustard-yellow dotted kameez, maroon dupatta", "dark-blue shalwar", "scuffed white canvas shoes"), Triple("pink polka-dot frock, puff sleeves", "white leggings", "red canvas shoes"), Triple("sky-blue school shirt, navy collar", "navy-blue school trousers", "black school shoes"), Triple("deep-green kurta, yellow sleeve trim", "cream shalwar", "brown sandals"))
+    private val CARD_OUTFITS_CHILD_MALE = listOf(Triple("red zip jacket, white T-shirt", "dark-blue jeans", "scuffed black canvas shoes"), Triple("sky-blue school shirt, navy collar", "navy-blue school trousers", "black school shoes"), Triple("olive-green sweater, brown elbow patches", "charcoal-grey trousers", "brown lace-up shoes"), Triple("mustard-yellow T-shirt, black chest stripe", "dark-blue shorts", "white canvas shoes"))
+    private val CARD_OUTFITS_FEMALE = listOf(Triple("mustard-yellow dotted kameez, maroon dupatta", "dark-blue shalwar", "scuffed white canvas shoes"), Triple("teal knee-length kurta, white neckline embroidery", "cream straight trousers", "brown flat sandals"), Triple("rust-orange long shirt, black buttons, rolled sleeves", "black wide-leg trousers", "black flat shoes"), Triple("deep-green shalwar kameez, cream dupatta on right shoulder", "cream shalwar", "worn brown sandals"), Triple("navy-blue floral dress, three-quarter sleeves", "dark-blue leggings", "white canvas shoes"))
+    private val CARD_OUTFITS_MALE = listOf(Triple("brick-red checked shirt, sleeves rolled up", "charcoal-grey trousers", "scuffed brown lace-up shoes"), Triple("sky-blue shirt, top button open", "navy-blue trousers", "black canvas shoes"), Triple("olive-green kurta, wooden buttons", "cream shalwar", "brown leather sandals"), Triple("cream shirt, thin blue stripes", "dark-blue jeans", "white trainers with grey laces"), Triple("charcoal-grey zip jacket, white T-shirt", "black trousers", "black running shoes"))
+    private val CARD_OUTFITS_OLD_FEMALE = listOf(Triple("cream kameez, deep-green dupatta", "cream shalwar", "soft brown sandals"), Triple("plum-purple kurta, silver cuff trim", "dark-grey shalwar", "black flat shoes"), Triple("pale-blue shalwar kameez, white dupatta", "white shalwar", "worn brown sandals"))
+    private val CARD_OUTFITS_OLD_MALE = listOf(Triple("cream kurta, brown waistcoat", "white shalwar", "brown leather sandals"), Triple("charcoal-grey sweater, checked shirt", "dark-brown trousers", "scuffed black shoes"), Triple("pale-blue shalwar kameez, navy waistcoat", "pale-blue shalwar", "brown sandals"))
+    private val CARD_OUTFITS_SPORTS = listOf(Triple("deep-green cricket shirt, yellow trim, number 7", "white cricket trousers", "white cricket shoes with green laces"), Triple("brick-red running vest, white stripe", "black running shorts", "white running shoes with red laces"), Triple("navy-blue team shirt, sky-blue sleeves", "white sports trousers", "white trainers with blue laces"))
+    private val CARD_SKIN = listOf("warm medium-brown", "golden-brown", "deep brown", "light olive-brown", "rich brown")
+    private val CARD_SUPPORT_NAMES_CHILD_FEMALE = listOf("Areeba", "Maham", "Noor", "Hira")
+    private val CARD_SUPPORT_NAMES_CHILD_MALE = listOf("Ali", "Ahmed", "Hamza", "Usman")
+    private val CARD_SUPPORT_NAMES_FEMALE = listOf("Rasheeda", "Shamim", "Razia", "Naseem", "Shazia", "Rubina", "Samina", "Farzana")
+    private val CARD_SUPPORT_NAMES_MALE = listOf("Karim", "Ramzan", "Sadiq", "Rafiq", "Naseer", "Aslam", "Bashir", "Hanif")
+    private val CARD_VOICES_CHILD = listOf("clear young voice, quick Urdu accent, short bursts", "bright young voice, breathless, Punjabi Urdu accent", "soft young voice, faster when excited")
+    private val CARD_VOICES_FEMALE = listOf("clear medium voice, calm Urdu accent, unhurried", "warm low voice, Punjabi Urdu accent, slow", "bright clear voice, Karachi Urdu accent, quick")
+    private val CARD_VOICES_MALE = listOf("steady medium-deep voice, Punjabi Urdu accent", "clear medium voice, Karachi Urdu accent, quick", "warm deep voice, slow Urdu accent")
+    private val CARD_ANIMAL_SIZES = mapOf("monkey" to "55 cm tall sitting, lean long arms", "cat" to "about 45 cm long, slim body with a long balancing tail", "dog" to "about 55 cm tall at the shoulder, sturdy body", "goat" to "about 70 cm tall at the shoulder, narrow body and thin legs", "dolphin" to "about 2 metres long, smooth torpedo-shaped body", "elephant" to "about 2.6 metres tall at the shoulder, massive rounded body", "fox" to "about 45 cm tall at the shoulder, slim body and bushy tail", "rabbit" to "about 35 cm long, compact rounded body", "donkey" to "about 1.1 metres tall at the shoulder, sturdy narrow body", "horse" to "about 1.6 metres tall at the shoulder, muscular body", "lion" to "about 1.1 metres tall at the shoulder, powerful body", "tiger" to "about 1 metre tall at the shoulder, muscular striped body", "bear" to "about 1.2 metres tall on all fours, heavy rounded body", "deer" to "about 1 metre tall at the shoulder, slender body and thin legs", "bird" to "about 25 cm long, light rounded body", "fish" to "about 30 cm long, streamlined body")
+    private val CARD_ANIMAL_FURS = mapOf("monkey" to "grey-brown fur, cream chest and belly", "cat" to "orange tabby fur with darker stripes on the back and tail", "dog" to "short sandy-brown fur with a white chest patch", "goat" to "rough white and light-brown patched fur", "dolphin" to "smooth blue-grey skin, paler underneath", "elephant" to "wrinkled grey skin with sparse dark hairs", "fox" to "rust-orange fur, cream chest, black lower legs", "rabbit" to "soft grey-brown fur with a white underside", "donkey" to "short grey-brown fur with a pale muzzle and belly", "horse" to "glossy chestnut-brown coat with a black mane and tail", "lion" to "short tawny-gold fur with a darker brown mane", "tiger" to "orange fur with bold black stripes and a white belly", "bear" to "thick dark-brown fur", "deer" to "reddish-brown fur with pale spots along the sides", "bird" to "blue-grey feathers with a rust-red breast", "fish" to "silver-blue scales with a darker blue back")
+    private val CARD_ANIMAL_EARS = mapOf("monkey" to "round sideways ears, left edge torn", "cat" to "pointed ears with pale pink inner ears", "dog" to "floppy dark-brown ears", "goat" to "long drooping ears and short curved horns", "dolphin" to "small ear openings behind the eyes, curved dorsal fin", "elephant" to "very large fan-shaped ears", "fox" to "tall pointed ears with black backs", "rabbit" to "long upright ears with pale inner ears", "donkey" to "very long upright ears with pale inner ears", "horse" to "short pointed ears that swivel toward sounds", "lion" to "round ears half-hidden in the mane", "tiger" to "round ears with white spots on the backs", "bear" to "small round ears", "deer" to "large oval ears that turn toward sounds", "bird" to "small ear openings hidden under smooth head feathers", "fish" to "small gill covers behind the head")
+    private val CARD_ANIMAL_TAILS = mapOf("monkey" to "long curling tail, darker tip", "cat" to "long striped tail with a white tip", "dog" to "medium tail carried high, white tip", "goat" to "short upright tail", "dolphin" to "broad horizontal tail fluke with a centre notch", "elephant" to "thin tail with a tuft of dark hair at the end", "fox" to "very bushy tail with a white tip", "rabbit" to "short round white tail", "donkey" to "thin tail with a dark tuft at the end", "horse" to "long black tail reaching the hocks", "lion" to "long tail with a dark tuft at the end", "tiger" to "long striped tail with a dark tip", "bear" to "very short tail", "deer" to "short tail, white underneath", "bird" to "short forked tail", "fish" to "forked tail fin with translucent edges")
+    private val CARD_ANIMAL_PAWS = mapOf("dolphin" to "two smooth pectoral flippers", "fish" to "translucent side fins", "bird" to "thin grey legs and three-toed feet", "elephant" to "thick column legs and wide flat feet", "goat" to "thin legs and dark split hooves", "deer" to "thin legs and dark split hooves", "horse" to "long legs and dark hooves", "donkey" to "thin legs and dark hooves")
+    private val CARD_ANIMAL_VOICES = mapOf("monkey" to "sharp chattering calls, rising when excited", "cat" to "short clear meows", "dog" to "short friendly barks", "goat" to "bleating calls with a wobble at the end", "dolphin" to "clicking and whistling sounds", "bird" to "short repeated chirps")
+    private val CARD_ROBOT_BODIES = listOf("rounded white plastic body with a teal chest panel", "boxy cream metal body, rust-orange panels", "small round silver-grey body with a navy-blue chest panel")
+    private val CARD_ROBOT_HEADS = listOf("round head with a dark glass face panel", "dome head, smooth black visor", "small square head with rounded corners and a dark screen face")
+    private val CARD_ROBOT_EYES = listOf("two round cyan glowing eyes", "two oval amber glowing eyes", "two round green glowing eyes")
+    private val CARD_ROBOT_LIMBS = listOf("short jointed arms with three-finger hands and two stubby legs with flat feet", "thin jointed arms with round gripper hands and small wheels instead of feet", "short mitten hands, wide rubber feet")
+    private val CARD_ROBOT_LIGHTS = listOf("small red battery light on the chest", "round blue status light in the centre of the chest", "thin green chest light strip")
+    private val CARD_ROBOT_DAMAGE = listOf("left scratches, dented lower corner", "scuffed paint on both hands and a cracked sticker on the chest", "dust in the joints and one loose panel screw")
+    private val CARD_ROBOT_VOICES = listOf("soft electronic voice, medium pitch, polite and slightly hesitant", "clear synthetic voice with a gentle Urdu accent and careful pace", "small beeping electronic voice, cheerful but never loud")
+    private fun cardColoursIn(text: String): List<String> =
+        CARD_COLOURS.filter { it in text.lowercase() }
+
+    private fun pickDistinctText(rng: Rng, items: List<String>,
+                                 avoidText: String): String {
+        val avoid = cardColoursIn(avoidText)
+        var picked = rng.pick(items); var tries = 0
+        while (avoid.isNotEmpty() && avoid.any { it in picked.lowercase() } &&
+               tries < items.size) {
+            picked = rng.pick(items); tries++
+        }
+        return picked
+    }
+
+    private fun pickDistinctOutfit(rng: Rng,
+            items: List<Triple<String, String, String>>,
+            avoidText: String): Triple<String, String, String> {
+        val avoid = cardColoursIn(avoidText)
+        var picked = rng.pick(items); var tries = 0
+        while (avoid.isNotEmpty() &&
+               avoid.any { it in picked.toString().lowercase() } &&
+               tries < items.size) {
+            picked = rng.pick(items); tries++
+        }
+        return picked
+    }
+
+    private fun segmentDetected(key: String, custom: String): Boolean {
+        val low = " " + custom.lowercase() + " "
+        val words = when (key) {
+            "identity" -> listOf("year-old", "years old", "boy", "girl",
+                "woman", "man", "child", "kid", "old", "young",
+                "grandmother", "grandfather", "mother", "father", "teen")
+            "build" -> listOf(" cm", "feet tall", "tall build", "short build",
+                "slim", "heavy build", "stocky", "lean build")
+            "skin" -> listOf("skin", "complexion")
+            "face" -> listOf("face", "oval", "round-faced", "square-jawed")
+            "eyes" -> listOf("eye", "eyes")
+            "brows" -> listOf("eyebrow", "eyebrows", "brow", "brows")
+            "nose" -> listOf("nose")
+            "lips" -> listOf("lip", "lips", "mouth")
+            "hair" -> listOf("hair", "braid", "ponytail", "bun", "hijab",
+                "bald", "fringe", "parting", "dupatta over her head")
+            "facial_hair" -> listOf("beard", "moustache", "mustache",
+                "stubble", "clean-shaven", "clean shaven")
+            "top" -> listOf("jacket", "shirt", "kameez", "kurta", "dress",
+                "uniform", "sweater", "coat", "hoodie", "blouse", "hijab",
+                "frock", "vest", "t-shirt", "waistcoat")
+            "bottom" -> listOf("trousers", "pants", "jeans", "shalwar",
+                "skirt", "shorts", "leggings")
+            "shoes" -> listOf("shoes", "boots", "sandals", "trainers",
+                "sneakers", "footwear")
+            "accessory" -> listOf("watch", "bangle", "bracelet", "scarf",
+                "glasses", "earring", "earrings", "necklace", "cap", "hat",
+                "hijab", "ring")
+            "mark" -> listOf("mole", "scar", "freckles", "birthmark")
+            "voice" -> listOf("voice", "accent")
+            "gesture" -> listOf("gesture", "habit", "tugs", "taps two fingers")
+            "species" -> listOf("monkey", "cat", "dog", "goat", "dolphin",
+                "elephant", "fox", "rabbit", "donkey", "horse", "lion",
+                "tiger", "bear", "deer", "bird", "fish")
+            "size" -> listOf(" cm", "kg", "metres tall", "meters tall")
+            "fur" -> listOf("fur", "coat", "feathers", "scales", "skin")
+            "ears" -> listOf("ear", "ears")
+            "tail" -> listOf("tail", "fin", "fluke")
+            "marking" -> listOf("collar", "marking", "patch", "stripe", "spot")
+            "paws" -> listOf("paw", "paws", "hoof", "hooves", "feet")
+            "body" -> listOf("shell", "body", "metal", "plastic", "dented",
+                "white", "round", "boxy")
+            "head" -> listOf("head", "face panel", "visor")
+            "limbs" -> listOf("arm", "arms", "leg", "legs", "wheel", "wheels")
+            "lights" -> listOf("light", "lights", "led", "glowing")
+            "damage" -> listOf("scratch", "scratches", "dent", "dented", "crack")
+            else -> emptyList()
+        }
+        if (key == "identity" &&
+            Regex("\\b\\d{1,3}\\s*(?:year|yr)").containsMatchIn(low)) return true
+        return words.any { it in low }
+    }
+
+    private fun assembleCard(custom: String,
+                             segments: List<Pair<String, String>>): String {
+        val filled = segments.filter {
+            !(custom.isNotBlank() && segmentDetected(it.first, custom))
+        }.map { it.second }
+        return if (custom.isNotBlank())
+            custom.trimEnd(' ', '.') + "; " + filled.joinToString("; ") + "."
+        else filled.joinToString("; ") + "."
+    }
+
+    private fun humanAgeGender(name: String, hero: String, kind: String,
+            pronoun: String, topicLow: String):
+            Triple<String, String, List<Int>> {
+        val femaleNames = setOf("Zainab", "Sana", "Maryam", "Fatima",
+            "Mahnoor", "Iqra", "Nadia", "Farah", "Meera", "Ayesha", "Rani",
+            "Elena", "Marta", "Bibi")
+        val female = pronoun == "she" || name in femaleNames || has(topicLow,
+            listOf("woman", "girl", "mother", "sister", "grandmother",
+                   "queen", "princess", "witch", "lady", "hijab"))
+        val heroLow = hero.lowercase()
+        return when {
+            "grandmother" in heroLow || "old woman" in heroLow ->
+                Triple("female", "grandmother", (68..82).toList())
+            "grandfather" in heroLow || "old man" in heroLow ->
+                Triple("male", "grandfather", (68..82).toList())
+            kind == "child" || has(heroLow, listOf("boy", "girl", "child", "kid")) ->
+                Triple(if (female) "female" else "male",
+                       if (female) "girl" else "boy", (9..13).toList())
+            kind == "romance" ->
+                Triple(if (female) "female" else "male",
+                       if (female) "woman" else "man", (24..34).toList())
+            kind == "sports" ->
+                Triple(if (female) "female" else "male",
+                       if (female) "young woman" else "young man",
+                       (17..27).toList())
+            has(heroLow, listOf("mother", "father")) ->
+                Triple(if (female) "female" else "male",
+                       if (female) "mother" else "father", (34..49).toList())
+            kind == "nature" && name.startsWith("Old ") ->
+                Triple("male", "old man", (66..79).toList())
+            else -> Triple(if (female) "female" else "male",
+                           if (female) "woman" else "man", (24..45).toList())
+        }
+    }
+
+    private fun humanCard(rng: Rng, name: String, hero: String,
+            kind: String, pronoun: String, topicLow: String,
+            custom: String = "", avoidText: String = "",
+            ageGender: Triple<String, String, List<Int>>? = null,
+            roleLabel: String? = null): CharacterCard {
+        val (gender, label0, ages) = ageGender ?:
+            humanAgeGender(name, hero, kind, pronoun, topicLow)
+        val label = roleLabel ?: label0
+        val age = rng.pick(ages)
+        val child = age < 16; val old = age >= 60
+        val heights: List<Int>; val builds: List<String>
+        when {
+            child -> { heights = (128..152).toList()
+                       builds = listOf("slim", "small wiry", "slight") }
+            old -> { heights = if (gender == "female") (150..167).toList()
+                               else (160..175).toList()
+                     builds = listOf("slight", "lean", "rounded") }
+            gender == "female" -> { heights = (155..171).toList()
+                builds = listOf("slim", "average", "rounded", "athletic") }
+            else -> { heights = (166..184).toList()
+                builds = listOf("lean", "average", "broad", "athletic") }
+        }
+        val height = rng.pick(heights); val build = rng.pick(builds)
+        val hairPool: List<String>; var outfitPool:
+            List<Triple<String, String, String>>
+        when {
+            old -> {
+                hairPool = if (gender == "female") CARD_HAIR_OLD_FEMALE
+                           else CARD_HAIR_OLD_MALE
+                outfitPool = if (gender == "female") CARD_OUTFITS_OLD_FEMALE
+                             else CARD_OUTFITS_OLD_MALE
+            }
+            child -> {
+                hairPool = if (gender == "female") CARD_HAIR_FEMALE
+                           else CARD_HAIR_MALE
+                outfitPool = if (gender == "female") CARD_OUTFITS_CHILD_FEMALE
+                             else CARD_OUTFITS_CHILD_MALE
+            }
+            else -> {
+                hairPool = if (gender == "female") CARD_HAIR_FEMALE
+                           else CARD_HAIR_MALE
+                outfitPool = if (gender == "female") CARD_OUTFITS_FEMALE
+                             else CARD_OUTFITS_MALE
+            }
+        }
+        if (kind == "sports" && !child && !old) outfitPool = CARD_OUTFITS_SPORTS
+        val hair = pickDistinctText(rng, hairPool, avoidText)
+        val (top, bottom, shoes) = pickDistinctOutfit(rng, outfitPool, avoidText)
+        val accessory = rng.pick(if (gender == "female")
+            CARD_ACCESSORIES_FEMALE else CARD_ACCESSORIES_MALE)
+        val voice = rng.pick(when {
+            child -> CARD_VOICES_CHILD
+            gender == "female" -> CARD_VOICES_FEMALE
+            else -> CARD_VOICES_MALE
+        })
+        val segments = mutableListOf(
+            "identity" to "$name, $age-year-old $label",
+            "build" to "$height cm, $build build",
+            "skin" to "${rng.pick(CARD_SKIN)} skin",
+            "face" to "${rng.pick(CARD_FACE)} face",
+            "eyes" to "${rng.pick(CARD_EYES)} eyes",
+            "brows" to "${rng.pick(CARD_BROWS)} brows",
+            "nose" to "${rng.pick(CARD_NOSE)} nose",
+            "lips" to "${rng.pick(CARD_LIPS)} lips",
+            "hair" to hair
+        )
+        if (gender == "male" && age >= 18)
+            segments.add("facial_hair" to rng.pick(CARD_FACIAL_HAIR))
+        segments += listOf(
+            "top" to top, "bottom" to bottom, "shoes" to shoes,
+            "accessory" to accessory, "mark" to rng.pick(CARD_MARKS),
+            "voice" to voice, "gesture" to rng.pick(CARD_GESTURES)
+        )
+        return CharacterCard(assembleCard(custom, segments),
+            "$name — $hair, $top, $shoes", hair, top, age, gender, name)
+    }
+
+    private fun animalCard(rng: Rng, name: String, hero: String,
+                           custom: String = ""): CharacterCard {
+        val species = hero.replace("the ", "").trim().ifBlank { "animal" }
+        val size = CARD_ANIMAL_SIZES[species] ?: "small compact body"
+        val fur = CARD_ANIMAL_FURS[species] ?:
+            "short brown fur with a paler belly"
+        val ear = CARD_ANIMAL_EARS[species] ?: "small rounded ears"
+        val tail = CARD_ANIMAL_TAILS[species] ?: "medium tail with a darker tip"
+        val marking = if (species in listOf("dolphin", "fish", "bird",
+                "elephant", "lion", "tiger", "bear", "deer"))
+            rng.pick(listOf("pale patch over the left eye",
+                "small scar on the right side of the face",
+                "darker patch on the left shoulder"))
+        else rng.pick(listOf("thin red collar with a small brass bell",
+            "blue woven collar with a round metal tag",
+            "pale patch over the left eye",
+            "dark patch on the right front leg"))
+        val eyes = rng.pick(listOf("large dark-brown round eyes",
+            "amber-brown round eyes", "dark glossy round eyes"))
+        val paws = CARD_ANIMAL_PAWS[species] ?:
+            "dark paws with short blunt claws"
+        val voice = CARD_ANIMAL_VOICES[species] ?:
+            "soft natural animal sounds, no human speech"
+        val segments = listOf(
+            "species" to "$name, a young $species",
+            "size" to size, "fur" to fur,
+            "face" to if (species in listOf("dolphin", "fish", "bird"))
+                "smooth rounded head" else "face with darker muzzle",
+            "ears" to ear, "tail" to tail, "marking" to marking,
+            "eyes" to eyes, "paws" to paws, "voice" to voice,
+            "gesture" to rng.pick(listOf(
+                "tilts head left at new things",
+                "checks over one shoulder twice",
+                "watches two seconds before deciding"))
+        )
+        return CharacterCard(assembleCard(custom, segments),
+            "$name — $fur, $ear, $marking", fur, marking, null, "animal", name)
+    }
+
+    private fun robotCard(rng: Rng, name: String, hero: String,
+                          custom: String = ""): CharacterCard {
+        val body = rng.pick(CARD_ROBOT_BODIES)
+        val head = rng.pick(CARD_ROBOT_HEADS)
+        val eyes = rng.pick(CARD_ROBOT_EYES)
+        val limbs = rng.pick(CARD_ROBOT_LIMBS)
+        val lights = rng.pick(CARD_ROBOT_LIGHTS)
+        val damage = rng.pick(CARD_ROBOT_DAMAGE)
+        val voice = rng.pick(CARD_ROBOT_VOICES)
+        val segments = listOf(
+            "species" to "$name, a small household robot",
+            "size" to "70 cm tall",
+            "body" to body, "head" to head, "eyes" to eyes,
+            "limbs" to limbs, "lights" to lights, "damage" to damage,
+            "voice" to voice,
+            "gesture" to rng.pick(listOf(
+                "tilts the whole head left when puzzled",
+                "raises both hands before apologising",
+                "rocks side to side once before moving"))
+        )
+        return CharacterCard(assembleCard(custom, segments),
+            "$name — $body, $eyes, $lights", body, lights, null, "robot", name)
+    }
+
+    private fun supportingCard(rng: Rng, other: String,
+            protagonist: CharacterCard,
+            protagonistName: String): CharacterCard {
+        val low = other.lowercase()
+        val gender: String; val label: String; val ages: List<Int>
+        val names: List<String>
+        when {
+            "grandmother" in low || "old woman" in low -> {
+                gender = "female"; label = "grandmother"
+                ages = (68..81).toList(); names = CARD_SUPPORT_NAMES_FEMALE }
+            "grandfather" in low || "old man" in low || "fisherman" in low -> {
+                gender = "male"; label = "old man"
+                ages = (66..79).toList(); names = CARD_SUPPORT_NAMES_MALE }
+            "granddaughter" in low || "girl" in low -> {
+                gender = "female"; label = "girl"
+                ages = (8..12).toList(); names = CARD_SUPPORT_NAMES_CHILD_FEMALE }
+            "boy" in low || "kid" in low -> {
+                gender = "male"; label = "boy"
+                ages = (9..14).toList(); names = CARD_SUPPORT_NAMES_CHILD_MALE }
+            "sister" in low -> {
+                gender = "female"; label = "older sister"
+                ages = (16..23).toList(); names = CARD_SUPPORT_NAMES_FEMALE }
+            "wife" in low || "woman" in low || "mother" in low -> {
+                gender = "female"; label = "woman"
+                ages = (28..45).toList(); names = CARD_SUPPORT_NAMES_FEMALE }
+            "coach" in low -> {
+                gender = "male"; label = "coach"
+                ages = (38..53).toList(); names = CARD_SUPPORT_NAMES_MALE }
+            "stranger" in low -> {
+                gender = if (protagonist.gender == "female") "male" else "female"
+                label = if (gender == "female") "woman" else "man"
+                ages = (24..35).toList()
+                names = if (gender == "female") CARD_SUPPORT_NAMES_FEMALE
+                        else CARD_SUPPORT_NAMES_MALE }
+            else -> {
+                gender = "male"; label = "man"
+                ages = (30..51).toList(); names = CARD_SUPPORT_NAMES_MALE }
+        }
+        val name = rng.pick(names.filter { it != protagonistName }
+            .ifEmpty { names })
+        val avoid = protagonist.hair + " " + protagonist.top
+        return humanCard(rng, name, other, "drama",
+            if (gender == "female") "she" else "he", low,
+            avoidText = avoid,
+            ageGender = Triple(gender, label, ages), roleLabel = label)
+    }
+
+    private fun compactPromptText(text: String, name: String, hero: String,
+            other: String, supportName: String, placeShort: String,
+            time: String, maxWords: Int? = null): String {
+        var out = text
+        val otherCap = other.replaceFirstChar { it.uppercase() }
+        out = out.replace(otherCap, supportName).replace(other, supportName)
+        out = out.replace("$name, $hero,", name)
+        out = out.replace("$name ($hero)", name)
+        out = out.replace(hero, name)
+        out = out.replace("at $placeShort", "there")
+        out = out.replace(placeShort, "the place")
+        out = out.replace("in the $time", "")
+        out = out.replace("close at hand", "in hand")
+        out = out.replace("just entering frame", "entering")
+        out = out.replace("not yet in frame", "off-screen")
+        out = out.replace(Regex("\\s+"), " ").trim()
+            .replace(" ,", ",").replace(" .", ".")
+        if (maxWords != null && words(out) > maxWords) {
+            out = out.split(" ").filter { it.isNotBlank() }
+                .take(maxWords).joinToString(" ").trimEnd(',', ';')
+            val cut = maxOf(out.lastIndexOf(","), out.lastIndexOf(" — "))
+            if (cut > out.length * 0.55) out = out.substring(0, cut)
+                .trimEnd(',', ';')
+        }
+        return out.trimEnd('.')
+    }
+
     private val PROTAGONISTS = listOf(Triple("old man", "the old man", "he"), Triple("old woman", "the old woman", "she"), Triple("grandmother", "the grandmother", "she"), Triple("grandfather", "the grandfather", "he"), Triple("monkey", "the monkey", "he"), Triple("cat", "the cat", "she"), Triple("dog", "the dog", "he"), Triple("goat", "the goat", "she"), Triple("dolphin", "the dolphin", "she"), Triple("elephant", "the elephant", "he"), Triple("fox", "the fox", "he"), Triple("rabbit", "the rabbit", "she"), Triple("donkey", "the donkey", "he"), Triple("horse", "the horse", "he"), Triple("lion", "the lion", "he"), Triple("tiger", "the tiger", "he"), Triple("bear", "the bear", "he"), Triple("deer", "the deer", "she"), Triple("bird", "the bird", "she"), Triple("fish", "the fish", "she"), Triple("robot", "the little robot", "it"), Triple("alien", "the alien", "it"), Triple("batsman", "the young batsman", "he"), Triple("cricketer", "the cricketer", "he"), Triple("runner", "the runner", "she"), Triple("player", "the player", "he"), Triple("cook", "the cook", "he"), Triple("chef", "the chef", "she"), Triple("driver", "the bus driver", "he"), Triple("fisherman", "the fisherman", "he"), Triple("farmer", "the farmer", "he"), Triple("teacher", "the teacher", "she"), Triple("dancer", "the dancer", "she"), Triple("singer", "the singer", "she"), Triple("king", "the king", "he"), Triple("queen", "the queen", "she"), Triple("prince", "the prince", "he"), Triple("princess", "the princess", "she"), Triple("witch", "the witch", "she"), Triple("wizard", "the wizard", "he"), Triple("strangers", "one of the two strangers", "he"), Triple("stranger", "the stranger", "he"), Triple("boy", "the boy", "he"), Triple("girl", "the girl", "she"), Triple("child", "the child", "they"), Triple("kid", "the kid", "they"), Triple("woman", "the woman", "she"), Triple("man", "the man", "he"), Triple("mother", "the mother", "she"), Triple("father", "the father", "he"), Triple("sister", "the sister", "she"), Triple("brother", "the brother", "he"), Triple("friend", "the friend", "they"))
     private val PLACES = listOf(Triple("haveli", "the old haveli", "an old haveli with a cracked courtyard, one staircase nobody uses, and doors that swell shut in the damp"), Triple("market", "the market", "a crowded market, crates stacked three high, a tea stall at the corner with a dented kettle"), Triple("bazaar", "the bazaar", "a narrow bazaar lane, sacks of lentils open to the air, one ceiling fan turning too slowly"), Triple("bakery", "the bakery", "a small bakery before opening, flour on the step, trays cooling by the shutter"), Triple("tea stall", "the tea stall", "a tea stall with four plastic stools, a kettle that never quite stops steaming"), Triple("cricket", "the cricket ground", "a dusty cricket ground, rope boundary sagging, one sightscreen with a torn corner"), Triple("stadium", "the stadium", "a small stadium, concrete steps, flags tied to the railing with string"), Triple("cook", "the kitchen", "a small kitchen, two chairs, one window over the sink, a clock that ticks too loud"), Triple("kitchen", "the kitchen", "a small kitchen, two chairs, one window over the sink, a clock that ticks too loud"), Triple("mountain", "the mountain path", "a stone path above a mountain village, one bent pine, washing lines below"), Triple("village", "the village", "a village lane at first light, smoke coming straight up from three chimneys"), Triple("river", "the riverbank", "a riverbank with flat stones, a rope tied to a stump, nets drying on a fence"), Triple("sea", "the shore", "a grey shore, boats pulled up on the sand, gulls arguing over nothing"), Triple("ocean", "the shore", "a grey shore, boats pulled up on the sand, gulls arguing over nothing"), Triple("forest", "the forest edge", "a forest edge, cut logs stacked badly, a thermos left on a stump"), Triple("school race", "the school track", "a school running track, chalk lines half washed away, one broken hurdle"), Triple("race", "the school track", "a school running track, chalk lines half washed away, one broken hurdle"), Triple("school", "the school gate", "a school gate with peeling paint, a bell somewhere inside, dust on the step"), Triple("station", "the station platform", "a railway platform, tea steam, a man asleep on his own bag"), Triple("bus", "the bus stop", "a bus stop outside a shuttered pharmacy, a puddle from last night's rain"), Triple("office", "the office gate", "an office gate with a guard's plastic chair, scooters parked in a crooked row"), Triple("city", "the city street", "a city street with a broken signal, rickshaws arguing in short horn bursts"), Triple("rooftop", "the rooftop", "a flat rooftop, a water tank, pigeons, the whole street below in shadow"), Triple("farm", "the farm", "a small farm, mud to the ankle after rain, one crow watching everything"), Triple("field", "the field", "a terraced field, wet earth, a scarecrow wearing somebody's old shirt"), Triple("desert", "the desert track", "a desert track, one thorn tree, heat coming off the stones"), Triple("island", "the island jetty", "a small island jetty, crates of fish, a boat knocking against the posts"), Triple("cave", "the cave mouth", "a cave mouth in the hillside, cool air breathing out of it, loose stones at the lip"), Triple("palace", "the palace steps", "palace steps worn smooth in the middle, guards pretending not to be bored"), Triple("planet", "the strange planet", "a strange planet, red dust, rocks like broken teeth, two moons too close together"), Triple("space", "the space station", "a cramped space station, cables taped to the wall, one window full of stars"), Triple("hospital", "the hospital corridor", "a hospital corridor, a trolley with one squeaky wheel, relatives asleep on benches"), Triple("bridge", "the bridge", "an old bridge, planks that give a little, the river loud underneath"), Triple("lake", "the lake shore", "a lake shore, reeds, a boat upside down on the grass"), Triple("house", "the house", "a small house, two rooms, a veranda with a ceiling fan and a plate of biscuits nobody is eating"), Triple("home", "the house", "a small house, two rooms, a veranda with a ceiling fan and a plate of biscuits nobody is eating"), Triple("street", "the street", "a quiet street outside a closed shop, one streetlight buzzing"), Triple("garden", "the garden", "a walled garden, a tap that drips, marigolds in paint tins"))
     private val PROPS = listOf(Triple("phone", "phone", "a cracked blue phone with a cartoon sticker on the back"), Triple("cricket", "cricket bat", "a cricket bat with tape round the toe and a grip worn smooth"), Triple("bat", "cricket bat", "a cricket bat with tape round the toe and a grip worn smooth"), Triple("ball", "ball", "a scuffed tennis ball, half its felt gone"), Triple("trophy", "trophy", "a small trophy with one handle bent"), Triple("fly", "paper plane", "a paper plane folded from a maths worksheet, one wing bent"), Triple("race", "running shoes", "running shoes with one lace shorter than the other"), Triple("bakery", "bread tray", "a tray of bread rolls, one already missing"), Triple("plane", "paper plane", "a paper plane folded from a maths worksheet, one wing bent"), Triple("kite", "kite", "a kite made from a shopping bag and two thin sticks"), Triple("climb", "rope", "a coil of rope with three knots in the wrong places"), Triple("rescue", "rope", "a wet rope with a frayed end, smelling of river water"), Triple("net", "net", "a fishing net with a hole mended in red thread"), Triple("cook", "steel pot", "a dented steel pot with a lid that rattles"), Triple("kitchen", "steel pot", "a dented steel pot with a lid that rattles"), Triple("key", "key", "a house key on a blue string"), Triple("lamp", "lamp", "a brass lamp with a cracked glass shade"), Triple("torch", "torch", "a torch that works only if you shake it"), Triple("cup", "cup", "a chipped enamel cup nobody will throw away"), Triple("chair", "chair", "a plastic chair with one cracked leg"), Triple("umbrella", "umbrella", "an umbrella with one rib bent the wrong way"), Triple("bicycle", "bicycle", "a bicycle with a bell that rings by itself on bumps"), Triple("boat", "boat", "a wooden boat with paint peeling off the bow"), Triple("book", "book", "a book with soft corners and a bus ticket for a bookmark"), Triple("letter", "letter", "a folded letter with soft corners"), Triple("ring", "ring", "a plain ring kept in a matchbox"), Triple("cake", "cake", "a small cake in a tin, icing slightly lopsided"), Triple("bread", "bread tray", "a tray of bread rolls, one already missing"), Triple("camera", "camera", "an old camera with a strap held by a safety pin"), Triple("guitar", "guitar", "a guitar with one string newer than the rest"), Triple("sword", "sword", "a blunt practice sword with a taped grip"), Triple("bag", "bag", "a school bag with one strap repaired in green thread"), Triple("map", "map", "a hand-drawn map, wrong in two places"), Triple("clock", "clock", "a wall clock that ticks too loud"), Triple("mirror", "mirror", "a mirror with a crack in one corner"), Triple("doll", "doll", "a cloth doll with one button eye"), Triple("seed", "seedling", "a seedling in a cut plastic bottle"), Triple("plant", "seedling", "a seedling in a cut plastic bottle"), Triple("egg", "egg", "a single egg carried in a handkerchief"), Triple("basket", "basket", "a basket with a handle wrapped in cloth"), Triple("bucket", "bucket", "a wooden bucket that leaks from one corner"), Triple("scarf", "scarf", "a red scarf with a loose thread at the end"), Triple("shoes", "shoes", "scuffed shoes, one lace shorter than the other"), Triple("tape", "tape", "a roll of silver tape, nearly finished"))
@@ -673,11 +1065,10 @@ object Planner {
 
     private fun negative(kind: String, genre: String): String {
         var base = NEGATIVE
-        if (kind == "animal") base += " No extra legs, no extra tail, no human hands, no human face, no species change."
-        if (kind == "scifi") base += " No human face on the robot, no extra arms."
-        if (kind == "horror" || genre == "horror") base += " No bright daylight."
-        if (kind == "sports") base += " No extra players, no changing scoreboard numbers."
-        if (kind == "romance") base += " No extra people at the table."
+        if (kind == "animal") base += " No extra legs/tail, human hands/face, species change."
+        if (kind == "scifi") base += " No human robot face/extra arms."
+        if (kind == "horror" || genre == "horror") base += " No daylight."
+        if (kind == "sports") base += " No extra players/scoreboard changes."
         return base
     }
 
@@ -687,7 +1078,7 @@ object Planner {
     private fun clampPrompt(textIn: String, cap: Int, negative: String): String {
         var text = textIn
         if (words(text) <= cap) return text
-        for (marker in listOf("Face and body:", "Place:", "Ambience:", "Natural motion")) {
+        for (marker in listOf("Face and body:", "Ambience:", "Natural motion")) {
             text = text.replace(Regex(Regex.escape(marker) + "[^.]*\\. "), "")
             if (words(text) <= cap) return text
         }
@@ -704,7 +1095,7 @@ object Planner {
         seedOffset: Int = 0
     ): ProjectPlan {
         val topic = stripControls(topicRaw, 280).ifBlank { "a small hero with a big dream" }
-        val character = stripControls(characterRaw, 240).ifBlank { DEFAULT_CHARACTER }
+        val character = stripControls(characterRaw, 130)
         val style = stripControls(styleRaw, 240).ifBlank { DEFAULT_STYLE }
         val safeAspect = if (aspect == "16:9") "16:9" else "9:16"
         val genre = detectGenre(topic)
@@ -791,6 +1182,27 @@ object Planner {
         }
         val palette = rng.pick(cfg.palettes)
         val theme = rng.pick(cfg.themes)
+        // Detailed cards: independent seeded streams (mirror planner.py).
+        val cardRng = Rng(seedOf(normalizeTopic(topic) + "#" + seedOffset +
+            "#character"))
+        val animalSpecies = listOf("monkey", "cat", "dog", "goat",
+            "dolphin", "elephant", "fox", "rabbit", "donkey", "horse",
+            "lion", "tiger", "bear", "deer", "bird", "fish")
+        val protagonistCard = when {
+            kind == "animal" || heroName.replace("the ", "") in animalSpecies ->
+                animalCard(cardRng, name, heroName, character)
+            "robot" in heroName || "alien" in heroName ->
+                robotCard(cardRng, name, heroName, character)
+            else -> humanCard(cardRng, name, heroName, kind, pronoun,
+                              normalizeTopic(topic), character)
+        }
+        val supportRng = Rng(seedOf(normalizeTopic(topic) + "#" + seedOffset +
+            "#supporting"))
+        val supportingCard = supportingCard(supportRng, other,
+                                            protagonistCard, name)
+        val paletteShort = palette.split(", ").take(2).joinToString(", ")
+        val placeCard = "$placeDetail; $paletteShort; $time light " +
+            "camera-left, shadows camera-right"
         val goalVerb = goal.split(" ").firstOrNull() ?: "try"
         val goalIng = when (goalVerb) {
             "get" -> "getting"; "say" -> "saying"; "win" -> "winning"
@@ -825,18 +1237,18 @@ object Planner {
         ))
         val logline = "At $placeShort in the $time, $name ($heroName) sets out to " +
             "$goal, with $propDetail and $obstacle in the way."
-        val protagonist = if (customLock)
-            "As locked by you: $character. Script name: $name. " +
-                "Your lock wins over any invented detail in this script."
-        else "$name, $heroName. Look (locked every shot): $character."
+        val protagonist = protagonistCard.card + if (customLock)
+            " Your lock is kept verbatim at the start of the card; " +
+                "only missing details were filled in." else ""
         val bible = listOf(
             "TITLE: $title",
             "LOGLINE: $logline",
             "PROTAGONIST: $protagonist",
+            "SUPPORTING CHARACTER: ${other.replaceFirstChar { it.uppercase() }} — ${supportingCard.card}",
             "WANTS TODAY: to $goal.",
             "AFRAID OF: ${f(cfg.fear)}.",
             "SMALL HABIT: $name ${f(cfg.habit)}.",
-            "PLACE: $placeDetail ($placeShort). Every shot stays at $placeShort; " +
+            "PLACE: $placeCard ($placeShort). Every shot stays at $placeShort; " +
                 "the dressing does not change between cuts.",
             "TIME AND LIGHT: $time. ${TIME_LIGHT.getValue(time)}. The $time light is the " +
                 "same in the bible and in every shot heading, so the film reads as one stretch of $time.",
@@ -846,14 +1258,16 @@ object Planner {
             "COLOUR PALETTE: $palette.",
             "SOUND WORLD: ${cfg.sounds}.",
             "THEME, PLAINLY: $theme",
-            "CONTINUITY BIBLE: same face, hair, clothes with exact colours and shoes " +
-                "in every shot ($character); same $placeShort dressing; light always from the " +
-                "same side; the $propShort stays in the same hand unless a shot shows it change hands. " +
+            "CONTINUITY BIBLE: Flow is not told 'same character'; the full " +
+                "character card is repeated verbatim in every image and video prompt: " +
+                "${protagonistCard.card} Supporting card repeated whenever that " +
+                "character appears: ${supportingCard.card} Place card repeated in " +
+                "every prompt: $placeCard. Light always enters from camera-left; " +
+                "the $propShort stays in the same hand unless a shot shows it change hands. " +
                 "Each shot ends on an exact frame, and the next shot opens on that same frame."
         ).joinToString("\n")
 
-        val lock = "Character lock: $character. Style lock: $style. " +
-            "Aspect ratio $safeAspect. Genre: $genre."
+        val styleLock = "Style: $style; aspect $safeAspect."
         val negative = negative(kind, genre)
         var continuityIn = "Opening frame: $name, $heroName, at $placeShort in the $time, " +
             "the $propShort close at hand, $other not yet in frame."
@@ -870,6 +1284,7 @@ object Planner {
             val continuityOut = f(outFrame)
             val block = listOf(
                 "SHOT ${i + 1} — $placeShort, $time, $heading (8 seconds)",
+                "Visual lock: ${protagonistCard.reminder}.",
                 "Continuity IN: $continuityIn",
                 "0-2s: ${f(a0)}.",
                 "2-5s: ${f(a1)}.",
@@ -883,44 +1298,72 @@ object Planner {
                 "Continuity OUT: $continuityOut"
             ).joinToString("\n")
             scriptBlocks.add(block)
-            val spoken = "$speaker says, $delivery: \"${f(line)}\""
-            val continuityInPrompt = continuityIn.replace("Opening frame: ", "")
-            var videoPrompt = "$lock Shot ${i + 1} of 5, 8 seconds, ${f(camera)}. " +
-                "Opening frame must match exactly: $continuityInPrompt " +
-                "Then, in order: ${f(a0)}; ${f(a1)}; ${f(a2)}. " +
-                "Face and body: ${f(expression)}. " +
-                "Dialogue, spoken naturally with the pauses as written: $spoken " +
-                "End frame must match exactly: $continuityOut. $negative"
+            val spoken = if (speakerKind == "other")
+                "${supportingCard.name}: \"${f(line)}\" ($delivery)"
+            else "$speaker: \"${f(line)}\" ($delivery)"
+            val actionRaw = "${f(a0)}; ${f(a1)}; ${f(a2)}"
+            val supportAppears = speakerKind == "other" ||
+                other.lowercase() in (actionRaw + " " + continuityIn + " " +
+                    continuityOut).lowercase()
+            var cards = "Character: ${protagonistCard.card} "
+            if (supportAppears)
+                cards += "Supporting: ${supportingCard.card} "
+            cards += "Place: $placeCard. "
+            fun compact(text: String, maxWords: Int? = null): String =
+                compactPromptText(text, name, heroName, other,
+                    supportingCard.name, placeShort!!, time, maxWords)
+            fun buildVideo(actionWords: Int, frameWords: Int,
+                           cameraWords: Int): String {
+                val clauses = actionRaw.split("; ")
+                    .map { compact(it, actionWords) }
+                return "$cards$styleLock Shot ${i + 1}/5, 8s, " +
+                    "${compact(f(camera), cameraWords)}. " +
+                    "Start frame: ${compact(continuityIn.replace("Opening frame: ", ""), frameWords)}. " +
+                    "Action: ${clauses.joinToString("; ")}. " +
+                    "Dialogue: $spoken " +
+                    "End frame: ${compact(continuityOut, frameWords)}. $negative"
+            }
+            var videoPrompt = buildVideo(14, 11, 9)
+            for ((aw, fw, cw) in listOf(
+                    Triple(13, 10, 8), Triple(12, 9, 8), Triple(11, 9, 7),
+                    Triple(10, 8, 6), Triple(9, 8, 5), Triple(8, 7, 4),
+                    Triple(7, 7, 4), Triple(6, 6, 3),
+                    Triple(5, 5, 2), Triple(4, 4, 2),
+                    Triple(3, 3, 1))) {
+                if (words(videoPrompt) <= VIDEO_PROMPT_CAP) break
+                videoPrompt = buildVideo(aw, fw, cw)
+            }
             for (extra in listOf(
-                "Place: $placeDetail. Palette: $palette.",
+                "Face and body: ${f(expression)}.",
                 "Ambience: ${cfg.sounds}.",
-                "The $propShort stays consistent and in the same hand unless shown changing hands.",
+                "The $propShort stays in the same hand unless shown changing hands.",
                 "Natural motion, no jump cuts inside the shot."
             )) {
                 val candidate = videoPrompt.replace(negative, extra + " " + negative)
-                if (words(candidate) <= 190) videoPrompt = candidate
+                if (words(candidate) <= VIDEO_PROMPT_CAP) videoPrompt = candidate
             }
-            if (words(videoPrompt) > 190) {
-                videoPrompt = "$lock Shot ${i + 1} of 5, 8 seconds, ${f(camera)}. " +
-                    "Opening frame must match exactly: $continuityInPrompt " +
-                    "Action in order: ${f(a0)}; ${f(a1)}; ${f(a2)}. " +
-                    "Dialogue: $spoken " +
-                    "End frame must match exactly: $continuityOut. $negative"
+            fun buildImage(frameWords: Int, withExpression: Boolean,
+                           withPropDetail: Boolean): String {
+                val propText = if (withPropDetail)
+                    "The $propShort ($propDetail) is visible. "
+                else "The $propShort is visible. "
+                val expressionText = if (withExpression)
+                    "Face and body: ${f(expression)}. " else ""
+                return "$cards$styleLock First-frame still, shot ${i + 1}/5, " +
+                    "exact start frame: ${compact(continuityIn, frameWords)}. " +
+                    "$propText$expressionText" +
+                    "Photoreal still, $time light camera-left, no motion blur. " +
+                    negative
             }
-            videoPrompt = clampPrompt(videoPrompt, 200, negative)
-            if (words(videoPrompt) < 110) {
-                videoPrompt += " Keep the same clothes, shoes, hair and face as the character lock, " +
-                    "the same $time light direction at $placeShort, and the same background " +
-                    "dressing as the opening frame; small natural imperfections stay, nothing " +
-                    "looks staged or polished, and the camera move stays slow enough to read " +
-                    "every action with the $propShort."
+            var imagePrompt = buildImage(18, true, true)
+            for ((fw, we, wp) in listOf(
+                    Triple(16, true, false), Triple(14, false, false),
+                    Triple(12, false, false), Triple(10, false, false),
+                    Triple(8, false, false),
+                    Triple(6, false, false), Triple(4, false, false))) {
+                if (words(imagePrompt) <= IMAGE_PROMPT_CAP) break
+                imagePrompt = buildImage(fw, we, wp)
             }
-            var imagePrompt = "$lock First-frame still for shot ${i + 1} of 5, matching this exact " +
-                "opening frame: $continuityIn Place: $placeDetail. Palette: $palette. " +
-                "The $propShort ($propDetail) is visible and consistent. " +
-                "Face and body: ${f(expression)}. " +
-                "Photoreal still, $time light from the same side as the film, no motion blur. $negative"
-            imagePrompt = clampPrompt(imagePrompt, 180, negative)
             shots.add(
                 ShotPlan(
                     index = i + 1,
@@ -951,7 +1394,11 @@ object Planner {
             topic = topic, characterLock = character, styleLock = style,
             aspect = safeAspect, genre = genre, story = fullScript,
             shots = shots, title = title, logline = logline, bible = bible,
-            script = fullScript, kind = kind, seedOffset = seedOffset
+            script = fullScript, kind = kind, seedOffset = seedOffset,
+            characterCard = protagonistCard.card,
+            supportingCard = supportingCard.card,
+            placeCard = placeCard,
+            visualReminder = protagonistCard.reminder
         )
     }
 

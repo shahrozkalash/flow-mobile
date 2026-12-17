@@ -1,5 +1,6 @@
 package com.sheroz.flowmobile
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -48,5 +49,22 @@ class AutoRunTest {
         assertTrue(off.contains("up to 50"))
         assertTrue(off.contains("Use current project OFF"))
         assertTrue(off.contains("Continuity mode OFF"))
+    }
+
+    @Test fun sheetHeaderSplitNodesAndFreeImage() {
+        // v0.6.3: header split across nodes must parse; 0 = free
+        // image passes even when image credits not confirmed.
+        val split = listOf("Generating will use", "0", "AI credits",
+            "9:16", "16:9", "x1", "x2", "Nano Banana 3")
+        assertEquals(0, AutoRun.parseSettingsHeaderCredits(split, "prompt"))
+        assertTrue(AutoRun.isSettingsSheetPresent(split, "prompt"))
+        val whole = listOf("Generating will use 0 AI credits", "x1")
+        assertEquals(0, AutoRun.parseSettingsHeaderCredits(whole, "prompt"))
+        val video = listOf("Generating will use", "10", "AI credits",
+            "Veo 3.1 - Lite")
+        assertEquals(10, AutoRun.parseSettingsHeaderCredits(video, "prompt"))
+        assertTrue(AutoRun.sheetDiagnostics(split)
+            .contains("Sheet labels seen:"))
+        assertTrue(AutoRun.sheetDiagnostics(split).contains("nano banana"))
     }
 }

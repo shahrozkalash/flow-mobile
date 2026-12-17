@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<rect width="512" height="512" fill="#15181D"/>
+<text x="256" y="72" text-anchor="middle" font-family="sans-serif" font-size="28" font-weight="bold" fill="#E8EBF0">FlowMobile launcher icon</text>
+<defs>
+<clipPath id="circle"><circle cx="138" cy="236" r="110"/></clipPath>
+<clipPath id="round"><rect x="264" y="126" width="220" height="220" rx="52"/></clipPath>
+<g id="icon">
+<rect x="-110" y="-110" width="220" height="220" fill="#0B0D10"/>
+<circle r="82" fill="#16345E"/><circle r="66" fill="#0B0D10"/>
+<g transform="translate(-110,-110) scale(2.037)">
+<path fill="#2E7CF6" d="M34,27 L82,27 L76,40 L49,40 L49,51 L74,51 L68,64 L49,64 L49,83 L34,83 Z"/>
+<path fill="#E8EBF0" d="M34,27 L38,27 L38,83 L34,83 Z"/>
+<path fill="#0B0D10" d="M41,32h4v5h-4z M41,45h4v5h-4z M41,57h4v5h-4z M41,70h4v5h-4z M57,32h4v5h-4z M67,32h4v5h-4z M57,55h4v5h-4z"/>
+<path fill="#E8EBF0" d="M56,68 L56,81 L68,74.5 Z"/>
+</g></g>
+</defs>
+<g clip-path="url(#circle)"><use href="#icon" transform="translate(138,236)"/></g>
+<g clip-path="url(#round)"><use href="#icon" transform="translate(374,236)"/></g>
+<text x="138" y="392" text-anchor="middle" font-family="sans-serif" font-size="20" font-weight="bold" fill="#E8EBF0">Circle mask</text>
+<text x="374" y="392" text-anchor="middle" font-family="sans-serif" font-size="20" font-weight="bold" fill="#E8EBF0">Rounded-square mask</text>
+</svg>

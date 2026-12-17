@@ -238,19 +238,24 @@ object Design {
         layoutParams = matchWrap()
     }
 
-    /** Label + value row for bible / checklist / meta. */
+    /** Label above value for bible / checklist / meta. Stacked, never
+     *  side-by-side: long labels (PROTAGONIST, SUPPORTING CHARACTER)
+     *  overlapped the value in the old fixed 92dp label column. */
     fun keyValue(ctx: Context, key: String, value: String,
                  valueColor: Int = SILVER): LinearLayout {
-        val r = row(ctx)
+        val col = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = matchWrap()
+        }
         val k = caption(ctx, key.uppercase()).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(ctx, 92),
-                ViewGroup.LayoutParams.WRAP_CONTENT)
+            layoutParams = matchWrap()
         }
         val v = text(ctx, value, 14.5f, valueColor).apply {
-            layoutParams = LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = matchWrap()
         }
-        r.addView(k); r.addView(v)
-        return r
+        col.addView(k)
+        col.addView(spacer(ctx, SP_XS))
+        col.addView(v)
+        return col
     }
 }

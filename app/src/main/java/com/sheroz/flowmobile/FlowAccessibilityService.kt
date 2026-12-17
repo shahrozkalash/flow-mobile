@@ -529,9 +529,22 @@ class FlowAccessibilityService : AccessibilityService() {
             // Project screen: exact "Create" pill opens the composer.
             // Navigation only, max once per shot, denylist already checked.
             val createNav = exactLabelCandidates(nodes) { AutoRun.isCreateNavLabel(it) }
-            if (createNav.size == 1 && !shot.createNavTapped) {
+            // Back closing the settings sheet can also close the
+            // composer to the project screen: tap Create once to
+            // reopen and continue, without re-verifying settings.
+            val sheetWasVerified = shot.imageSettingsVerified ||
+                (shot.imageSettingsBackTapped && shot.imageHeaderCredits >= 0) ||
+                q.settingsVerified
+            val reopenAfterSheet = shot.createNavTapped && sheetWasVerified &&
+                !shot.sheetReopenTapped
+            if (createNav.size == 1 && (!shot.createNavTapped || reopenAfterSheet)) {
+                if (reopenAfterSheet) shot.sheetReopenTapped = true
                 shot.createNavTapped = true
-                q.lastAction = "Tapping Create once to open the composer for shot ${shot.index} " +
+                q.lastAction = if (reopenAfterSheet)
+                    "Back closed the composer with the settings sheet; tapping Create " +
+                        "once to reopen it for shot ${shot.index} (settings already " +
+                        "verified, no re-check loop)."
+                else "Tapping Create once to open the composer for shot ${shot.index} " +
                     "(navigation only; Create is never the submit button)."
                 AutoRun.save(this, q)
                 if (!tapNode(createNav.first())) {
@@ -820,6 +833,8 @@ class FlowAccessibilityService : AccessibilityService() {
         val sheetPresent = AutoRun.isSettingsSheetPresent(labels, activePrompt(shot))
         if (!sheetPresent) {
             if (shot.imageSettingsCloseTapped && shot.imageHeaderCredits >= 0) {
+                // Sheet gone and composer present (this branch runs
+                // from the composer): verified, continue to fill.
                 shot.imageSettingsVerified = true
                 q.lastAction = "Image settings verified and sheet closed: Nano Banana, " +
                     "${shot.imageHeaderCredits} AI credits for shot ${shot.index}'s " +
@@ -867,14 +882,20 @@ class FlowAccessibilityService : AccessibilityService() {
         // Sheet open: read the header first. Unknown cost = stop.
         val headerCredits = AutoRun.parseSettingsHeaderCredits(labels, activePrompt(shot))
         if (headerCredits == null) {
-            q.diagLabels = diagnosticLabels(nodes)
-            AutoRun.save(this, q)
-            stopRun("Stopped: the Image-mode settings header credit cost could not be read " +
+            stopSheet(q, labels, "Stopped: the Image-mode settings header credit cost could not be read " +
                 "for shot ${shot.index}, so auto mode will not submit an image of unknown " +
                 "cost. Read the sheet by hand in Flow, then re-arm. No credits spent.")
             return
         }
         shot.imageHeaderCredits = headerCredits
+        if (labels.any { AutoRun.isOmniModelLabel(it) }) {
+            stopSheet(q, labels, "Stopped: Omni is showing in the Image-mode " +
+                "settings sheet for shot ${shot.index}, so nothing was submitted. " +
+                "Select Nano Banana by hand, then re-arm.")
+            return
+        }
+        // Nano Banana text + header credits is the proof; header 0
+        // (free image) passes even if image credits were not confirmed.
         if (headerCredits > AutoRun.MAX_IMAGE_CREDITS_PER_SHOT ||
             q.imageCreditsSpent + headerCredits > AutoRun.MAX_IMAGE_CREDITS_PER_RUN) {
             q.diagLabels = diagnosticLabels(nodes)
@@ -895,94 +916,77 @@ class FlowAccessibilityService : AccessibilityService() {
                 "confirmed, or turn Continuity mode off for video-only.")
             return
         }
-        // Wrong output count multiplies the header: enforce x1 once.
-        val badCount = labels.any { AutoRun.normalizeLabel(it) in setOf("x2", "x3", "x4") }
-        val x1Nodes = exactLabelCandidates(nodes) {
-            AutoRun.normalizeLabel(it) == "x1"
-        }
-        val x1Selected = x1Nodes.any { isSelectedDeep(it) }
-        if (badCount && !x1Selected && x1Nodes.size == 1 && !shot.imageSettingsCountTapped) {
+        // Output count: x2/x3/x4 options are always listed and
+        // selected state may not be exposed. Tap x1 once inside the
+        // sheet (safe, idempotent), then re-read the header. Header
+        // already read above is capped; after the tap it is re-read
+        // on the next tick before any submit.
+        val x1Node = sheetSegmentCandidate(nodes, "x1")
+        val x1Selected = x1Node != null && isSelectedDeep(x1Node)
+        if (!x1Selected && !shot.imageSettingsCountTapped) {
+            if (x1Node == null) {
+                stopSheet(q, labels, "Stopped: output x1 could not be found " +
+                    "inside the image settings sheet for shot ${shot.index}, so " +
+                    "nothing was submitted (multi-output multiplies credits). " +
+                    "Set x1 by hand in Flow, then re-arm.")
+                return
+            }
             shot.imageSettingsCountTapped = true
-            q.lastAction = "Image settings show a multi-output count; tapping x1 once " +
-                "for shot ${shot.index}, then re-reading the credit header."
+            q.lastAction = "Image settings: tapping x1 once inside the sheet " +
+                "for shot ${shot.index} (selected state may be hidden), then " +
+                "re-reading the credit header."
             AutoRun.save(this, q)
-            if (!tapNode(x1Nodes.first())) {
-                stopRun("Stopped: the x1 tap in image settings did not land, so shot " +
-                    "${shot.index} was not submitted. Set x1 by hand, then re-arm.")
+            if (!tapNode(x1Node, allowGesture = false)) {
+                stopSheet(q, labels, "Stopped: the x1 tap in image settings " +
+                    "did not land, so shot ${shot.index} was not submitted. " +
+                    "Set x1 by hand, then re-arm.")
             }
             return
         }
-        if (badCount && !x1Selected && x1Nodes.size != 1 && !shot.imageSettingsCountTapped) {
-            q.diagLabels = diagnosticLabels(nodes)
-            AutoRun.save(this, q)
-            stopRun("Stopped: image output x1 is not uniquely tappable for shot " +
-                "${shot.index}, so nothing was submitted (multi-output multiplies " +
-                "credits). Set x1 by hand in Flow, then re-arm.")
-            return
-        }
-        // Note: x2/x3/x4 OPTION labels are always listed in the sheet,
-        // and selected-state may not be exposed. After our one x1 tap,
-        // the header (already read and capped above) is the proof of
-        // cost, so do not dead-stop on unexposed selected-state.
-        if (false && badCount && !x1Selected && shot.imageSettingsCountTapped) {
-            stopRun("Stopped: image output count is still not x1 for shot ${shot.index}, " +
-                "so nothing was submitted (multi-output multiplies credits). Set x1 by hand.")
-            return
-        }
-        // Plan aspect when the control is present.
-        val aspectNodes = exactLabelCandidates(nodes) { AutoRun.isAspectLabel(it) }
-        val desiredAspect = aspectNodes.filter {
-            AutoRun.normalizeLabel(nodeLabel(it)) == q.aspect
-        }
-        if (aspectNodes.isNotEmpty() && desiredAspect.none { isSelectedDeep(it) } &&
-            !shot.imageSettingsAspectTapped
-        ) {
-            if (desiredAspect.size != 1) {
-                q.diagLabels = diagnosticLabels(nodes)
-                AutoRun.save(this, q)
-                stopRun("Stopped: aspect ${q.aspect} is not uniquely tappable in the " +
-                    "image settings sheet for shot ${shot.index}. Set it by hand, then re-arm.")
+        // Plan aspect: tap desired segment once inside sheet bounds
+        // when selected state is unreadable (idempotent), then close.
+        val aspectNode = sheetSegmentCandidate(nodes, q.aspect)
+        val aspectSelected = aspectNode != null && isSelectedDeep(aspectNode)
+        if (!aspectSelected && !shot.imageSettingsAspectTapped) {
+            if (aspectNode == null) {
+                stopSheet(q, labels, "Stopped: aspect ${q.aspect} could not " +
+                    "be found inside the image settings sheet for shot " +
+                    "${shot.index}. Set it by hand, then re-arm.")
                 return
             }
             shot.imageSettingsAspectTapped = true
-            q.lastAction = "Image settings: tapping aspect ${q.aspect} once for shot ${shot.index}."
+            q.lastAction = "Image settings: tapping aspect ${q.aspect} once " +
+                "inside the sheet for shot ${shot.index}."
             AutoRun.save(this, q)
-            if (!tapNode(desiredAspect.first())) {
-                stopRun("Stopped: the aspect tap in image settings did not land, so shot " +
-                    "${shot.index} was not submitted. Set aspect ${q.aspect} by hand.")
+            if (!tapNode(aspectNode, allowGesture = false)) {
+                stopSheet(q, labels, "Stopped: the aspect tap in image " +
+                    "settings did not land, so shot ${shot.index} was not " +
+                    "submitted. Set aspect ${q.aspect} by hand.")
             }
             return
         }
-        // Verified: close the sheet (X once, else Back once), then the
-        // sheet-gone branch above marks imageSettingsVerified.
-        if (!shot.imageSettingsCloseTapped) {
-            val close = findSheetClose(nodes)
-            if (close != null) {
-                shot.imageSettingsCloseTapped = true
-                q.lastAction = "Image cost read ($headerCredits AI credits); closing the " +
-                    "settings sheet before filling shot ${shot.index}."
-                AutoRun.save(this, q)
-                if (!tapNode(close)) {
-                    stopRun("Stopped: could not close the image settings sheet, so shot " +
-                        "${shot.index} was not filled or submitted. Close it by hand.")
-                }
-                return
-            }
-        }
+        // Verified: close the sheet with system Back only (Flow
+        // window). The composer top-left X closes the composer and
+        // is never tapped. Sheet-gone branch verifies composer is
+        // still present; if Back closed it too, waitForPrompt taps
+        // Create once to reopen without re-verifying.
         if (!shot.imageSettingsBackTapped) {
             shot.imageSettingsBackTapped = true
             shot.imageSettingsCloseTapped = true
-            q.lastAction = "Image cost read ($headerCredits AI credits); using Back once " +
-                "to close the settings sheet before filling shot ${shot.index}."
+            q.lastAction = "Image cost read ($headerCredits AI credits); using " +
+                "Back once to close the settings sheet before filling shot " +
+                "${shot.index}."
             AutoRun.save(this, q)
             if (!backInFlow()) {
-                stopRun("Stopped: could not close the image settings sheet (Back failed), " +
-                    "so shot ${shot.index} was not filled or submitted. Close it by hand.")
+                stopSheet(q, labels, "Stopped: could not close the image " +
+                    "settings sheet (Back failed), so shot ${shot.index} was " +
+                    "not filled or submitted. Close it by hand.")
             }
             return
         }
-        stopRun("Stopped: the image settings sheet is still open after X/Back, so shot " +
-            "${shot.index} was not filled or submitted. Close it by hand, then re-arm.")
+        stopSheet(q, labels, "Stopped: the image settings sheet is still " +
+            "open after Back, so shot ${shot.index} was not filled or " +
+            "submitted. Close it by hand, then re-arm.")
     }
 
     /**
@@ -1310,26 +1314,23 @@ class FlowAccessibilityService : AccessibilityService() {
                     return
                 }
 
-                // Aspect (does not affect credits): enforce plan aspect.
-                val aspectNodes = exactLabelCandidates(nodes) { AutoRun.isAspectLabel(it) }
-                val desiredAspect = aspectNodes.filter {
-                    AutoRun.normalizeLabel(nodeLabel(it)) == q.aspect
-                }
-                val aspectSelected = desiredAspect.any { isSelectedDeep(it) }
+                // Aspect: tap desired segment once inside sheet
+                // bounds when selected state is unreadable
+                // (idempotent); duplicates must not dead-stop.
+                val aspectNode = sheetSegmentCandidate(nodes, q.aspect)
+                val aspectSelected = aspectNode != null && isSelectedDeep(aspectNode)
                 if (aspectSelected || q.settingsAspectTapped) {
-                    // Selected flag, or our one persisted tap of the exact
-                    // desired aspect (selected state may not be exposed).
                     q.settingsAspectVerified = true
-                } else if (!aspectSelected) {
-                    if (desiredAspect.size != 1) {
-                        q.diagLabels = diagnosticLabels(nodes)
-                        AutoRun.save(this, q)
-                        stopRun("Stopped: aspect ${q.aspect} is not uniquely tappable in the " +
-                            "settings sheet (${desiredAspect.size} candidate(s)), so shot " +
-                            "${shot.index} was not submitted. Set aspect ${q.aspect} by hand, then re-arm.")
+                } else {
+                    if (aspectNode == null) {
+                        stopSheet(q, labels, "Stopped: aspect ${q.aspect} could " +
+                            "not be found inside the settings sheet, so shot " +
+                            "${shot.index} was not submitted. Set aspect " +
+                            "${q.aspect} by hand, then re-arm.")
                         return
                     }
-                    settingsTap(q, desiredAspect.first(), "aspect ${q.aspect}") {
+                    q.diagLabels = AutoRun.sheetDiagnostics(labels)
+                    settingsTap(q, aspectNode, "aspect ${q.aspect} inside the sheet") {
                         q.settingsAspectTapped = true
                     }
                     return
@@ -1345,20 +1346,20 @@ class FlowAccessibilityService : AccessibilityService() {
                     handler.postDelayed({ tick() }, 800L)
                     return
                 }
-                // Wrong count first (x2/x3/x4 multiplies the header).
-                val countNodes = exactLabelCandidates(nodes) { AutoRun.isOutputCountLabel(it) }
-                val x1Nodes = countNodes.filter { AutoRun.normalizeLabel(nodeLabel(it)) == "x1" }
-                val x1Selected = x1Nodes.any { isSelectedDeep(it) }
+                // Output count: tap x1 once inside the sheet when
+                // selected state is unreadable, then re-read header.
+                val x1Node = sheetSegmentCandidate(nodes, "x1")
+                val x1Selected = x1Node != null && isSelectedDeep(x1Node)
                 if (!x1Selected && !q.settingsCountTapped) {
-                    if (x1Nodes.size != 1) {
-                        q.diagLabels = diagnosticLabels(nodes)
-                        AutoRun.save(this, q)
-                        stopRun("Stopped: output x1 is not uniquely tappable in the settings " +
-                            "sheet (${x1Nodes.size} candidate(s)), so shot ${shot.index} was not " +
-                            "submitted (x2/x3/x4 would multiply credits). Set x1 by hand, then re-arm.")
+                    if (x1Node == null) {
+                        stopSheet(q, labels, "Stopped: output x1 could not be " +
+                            "found inside the settings sheet, so shot " +
+                            "${shot.index} was not submitted (x2/x3/x4 would " +
+                            "multiply credits). Set x1 by hand, then re-arm.")
                         return
                     }
-                    settingsTap(q, x1Nodes.first(), "output x1") {
+                    q.diagLabels = AutoRun.sheetDiagnostics(labels)
+                    settingsTap(q, x1Node, "output x1 inside the sheet") {
                         q.settingsCountTapped = true
                     }
                     return
@@ -1410,9 +1411,7 @@ class FlowAccessibilityService : AccessibilityService() {
 
                 // Header gate: anything but exactly 10 (or unreadable)
                 // with no corrective tap left = stop, submit nothing.
-                q.diagLabels = diagnosticLabels(nodes)
-                AutoRun.save(this, q)
-                stopRun("Stopped: settings header does not say 10 AI credits " +
+                stopSheet(q, labels, "Stopped: settings header does not say 10 AI credits " +
                     "(header: ${headerCredits ?: "unreadable"}; Veo present: $veoPresent), " +
                     "so shot ${shot.index} was not submitted. Check Veo 3.1 - Lite + x1 + " +
                     "aspect ${q.aspect} in Flow's settings sheet by hand, then re-arm.")
@@ -1442,33 +1441,52 @@ class FlowAccessibilityService : AccessibilityService() {
                     AutoRun.save(this, q)
                     return
                 }
-                if (!q.settingsCloseTapped) {
-                    val close = findSheetClose(nodes)
-                    if (close != null) {
-                        settingsTap(q, close, "the settings sheet X to close it") {
-                            q.settingsCloseTapped = true
-                        }
-                        return
-                    }
-                }
+                // Back-only close: composer X is never tapped.
                 if (!q.settingsBackTapped) {
                     q.settingsBackTapped = true
+                    q.settingsCloseTapped = true
                     q.settingsLastTapAt = now
-                    q.lastAction = "Settings sheet X not uniquely found; using Back once to close " +
-                        "the sheet, then verifying it is gone."
+                    q.lastAction = "Settings verified; using Back once to close " +
+                        "the sheet, then verifying sheet gone and composer present."
                     AutoRun.save(this, q)
                     if (!backInFlow()) {
-                        stopRun("Stopped: could not close the settings sheet (X not found, Back " +
-                            "failed), so shot ${shot.index} was not filled or submitted. " +
-                            "Close the sheet by hand, then re-arm.")
+                        stopSheet(q, labels, "Stopped: could not close the " +
+                            "settings sheet (Back failed), so shot ${shot.index} " +
+                            "was not filled or submitted. Close the sheet by " +
+                            "hand, then re-arm.")
                     }
                     return
                 }
-                stopRun("Stopped: the settings sheet is still open after X/Back, so shot " +
+                stopSheet(q, labels, "Stopped: the settings sheet is still open after Back, so shot " +
                     "${shot.index} was not filled or submitted. Close it by hand, then re-arm.")
             }
             else -> stopRun("Stopped: unknown settings step '${q.settingsStep}'. Auto-run disarmed.")
         }
+    }
+
+    /**
+     * Desired segment (aspect / x1) inside the settings sheet.
+     * Selected state may not be exposed, and the same label can
+     * appear twice (sheet segment + composer row, e.g. x1), so
+     * uniqueness must not dead-stop the run: tapping the desired
+     * segment once is safe and idempotent. Candidates are bounded
+     * to the sheet region (below the composer header, above the
+     * composer bottom row); the topmost sheet segment wins.
+     */
+    private fun sheetSegmentCandidate(
+        nodes: List<AccessibilityNodeInfo>, label: String
+    ): AccessibilityNodeInfo? {
+        val h = screenHeight()
+        val candidates = exactLabelCandidates(nodes) {
+            AutoRun.normalizeLabel(it) == label
+        }.filter {
+            val b = boundsOf(it)
+            b.centerY() > h * 30 / 100 && b.centerY() < h * 90 / 100 &&
+                b.width() < screenWidth() * 60 / 100
+        }
+        return candidates.minWithOrNull(
+            compareBy<AccessibilityNodeInfo> { boundsOf(it).centerY() }
+                .thenBy { boundsOf(it).height() })
     }
 
     /**
@@ -1519,25 +1537,9 @@ class FlowAccessibilityService : AccessibilityService() {
         return if (byBounds.size == 1) byBounds.values.first() else null
     }
 
-    /**
-     * Settings sheet X (bottom bar, right side). The composer's X is
-     * top-left and excluded by region; exact Close/X labels in the
-     * sheet half, or a unique icon-only square at the right edge.
-     */
-    private fun findSheetClose(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
-        // Labelled X/Close only (red team: icon fallback matched the
-        // composer submit arrow behind the sheet -> unrecorded submit).
-        // No labelled close = caller uses Back once, else stops.
-        val w = screenWidth()
-        val h = screenHeight()
-        val labelled = exactLabelCandidates(nodes) {
-            AutoRun.normalizeLabel(it) in setOf("x", "close")
-        }.filter {
-            val b = boundsOf(it)
-            b.centerX() > w * 70 / 100 && b.centerY() > h * 45 / 100
-        }
-        return if (labelled.size == 1) labelled.first() else null
-    }
+    // Sheet close is Back-only (v0.6.3): the only visible X is the
+    // composer top-left X, which closes the composer, not the sheet.
+    // Never tap it; never geometric-arrow while a sheet is open.
 
     private fun findSubmit(
         q: AutoRun.Queue, shot: AutoRun.AutoShot,
@@ -1930,6 +1932,14 @@ class FlowAccessibilityService : AccessibilityService() {
         AutoRun.disarm(this, reason, reason)
         toast("FlowMobile auto-run stopped. Open FlowMobile for the reason.")
         notifyUser("FlowMobile auto-run stopped", reason)
+    }
+
+    /** Sheet stop: Live Status records exact reason + sheet labels. */
+    private fun stopSheet(q: AutoRun.Queue, labels: List<String>,
+                          reason: String) {
+        q.diagLabels = AutoRun.sheetDiagnostics(labels)
+        AutoRun.save(this, q)
+        stopRun(reason + " " + q.diagLabels)
     }
 
     // --- node helpers ---

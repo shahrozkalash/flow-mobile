@@ -1,5 +1,15 @@
-# FlowMobile (working title) — v0.6.2
+# FlowMobile (working title) — v0.6.3
 
+v0.6.3 = detailed character card in EVERY scene (Flow does not
+understand "same character": full age/face/hair/outfit/shoes/mark/voice
+card + supporting card + detailed place repeated verbatim in every
+image and video prompt, video <=260 words, image <=240), bible label
+overlap fixed (stacked label/value), professional launcher icon
+(adaptive + monochrome + legacy, see icon-preview.png), and
+settings-sheet stop fix (split-node header parses incl. free 0-credit
+image, segment tap inside sheet, Back-only close, Create reopen if
+Back closed composer, sheet labels in Live Status). Old saved
+projects keep their old text: write a new film to see detailed cards.
 v0.6.2 = stuck-on-Flow-home auto fix (robust +New, watchdog, Test 1 shot); v0.6.1 was joining hardening (Sheroz: clips must not crash the app
 and must not be crushed): bounded streaming buffer with sample cap,
 free-space gate before join/save, .part temp file renamed only after

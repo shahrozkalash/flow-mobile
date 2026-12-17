@@ -244,6 +244,9 @@ object AutoRun {
         // Screenshot-calibration guards, persisted before each tap so a
         // crash/restart can never repeat a navigation/mode/submit tap.
         var createNavTapped: Boolean = false,
+        // Back closing the settings sheet can also close the composer;
+        // one Create tap reopens it without re-verifying settings.
+        var sheetReopenTapped: Boolean = false,
         var videoModeTapped: Boolean = false,
         var videoModeTapAt: Long = 0L,
         var videoModeVerified: Boolean = false,
@@ -458,9 +461,38 @@ object AutoRun {
     fun isAspectLabel(raw: CharSequence?): Boolean = normalizeLabel(raw) in ASPECT_LABELS
     fun isOutputCountLabel(raw: CharSequence?): Boolean = normalizeLabel(raw) in OUTPUT_COUNT_LABELS
 
+    /** Joined-label scan: Flow may split the sheet header across
+     *  nodes ("Generating will use" / underlined "0" / "AI credits"),
+     *  so single-label matching alone can miss a free image sheet. */
+    fun joinedLabels(labels: List<String>, currentPrompt: String): String {
+        val promptPrefix = currentPrompt.trim().take(30).lowercase()
+        return labels.map { normalizeLabel(it) }.filter {
+            it.isNotBlank() &&
+                !(promptPrefix.isNotBlank() && promptPrefix in it) &&
+                !isPromptEcho(it, currentPrompt)
+        }.joinToString(" ")
+    }
+
     /** Settings bottom sheet is open ("Generating will use N AI credits"). */
     fun isSettingsSheetPresent(labels: List<String>, currentPrompt: String): Boolean =
-        containsAnyPhrase(labels, listOf(SETTINGS_SHEET_PHRASE), currentPrompt)
+        containsAnyPhrase(labels, listOf(SETTINGS_SHEET_PHRASE), currentPrompt) ||
+            SETTINGS_SHEET_PHRASE in joinedLabels(labels, currentPrompt) ||
+            parseSettingsHeaderCredits(labels, currentPrompt) != null
+
+    /** Sheet labels for Live Status on any sheet stop: exact reason
+     *  plus what Flow actually showed (header/model/segments). */
+    fun sheetDiagnostics(labels: List<String>): String {
+        val relevant = labels.map { normalizeLabel(it) }.filter { l ->
+            l.isNotBlank() && l.length <= 60 && (
+                "generating will use" in l || "ai credits" in l ||
+                "nano banana" in l || "veo" in l || "omni" in l ||
+                l in ASPECT_LABELS || l in OUTPUT_COUNT_LABELS ||
+                "credits" in l)
+        }.distinct()
+        return ("Sheet labels seen: " +
+            (if (relevant.isEmpty()) "(none recognised)"
+             else relevant.joinToString(" | "))).take(700)
+    }
 
     /**
      * Parses the sheet header credit cost, e.g.
@@ -480,6 +512,13 @@ object AutoRun {
             for (m in pattern.findAll(label)) {
                 m.groupValues[1].toIntOrNull()?.let { values.add(it) }
             }
+        }
+        // Split-node header: scan the joined labels too. A free
+        // image sheet ("Generating will use 0 AI credits") parses
+        // as 0 and passes the image gate even when image credits
+        // were not confirmed.
+        for (m in pattern.findAll(joinedLabels(labels, currentPrompt))) {
+            m.groupValues[1].toIntOrNull()?.let { values.add(it) }
         }
         return if (values.size == 1) values.first() else null
     }
@@ -701,6 +740,7 @@ object AutoRun {
                         s.optInt("imageHeaderCredits", -1),
                         s.optBoolean("tapped", false), s.optBoolean("downloadTapped", false),
                         s.optBoolean("createNavTapped", false),
+                        s.optBoolean("sheetReopenTapped", false),
                         s.optBoolean("videoModeTapped", false),
                         s.optLong("videoModeTapAt", 0L),
                         s.optBoolean("videoModeVerified", false),
@@ -827,6 +867,7 @@ object AutoRun {
                             put("imageHeaderCredits", s.imageHeaderCredits)
                             put("tapped", s.tapped); put("downloadTapped", s.downloadTapped)
                             put("createNavTapped", s.createNavTapped)
+                            put("sheetReopenTapped", s.sheetReopenTapped)
                             put("videoModeTapped", s.videoModeTapped)
                             put("videoModeTapAt", s.videoModeTapAt)
                             put("videoModeVerified", s.videoModeVerified)

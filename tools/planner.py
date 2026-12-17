@@ -19,9 +19,13 @@ DAILY_FREE_CREDITS = 50
 SHOT_COUNT = 5
 CREDITS_PER_CLIP = 10
 SECONDS_PER_CLIP = 8
-DEFAULT_CHARACTER = "the same main character in every shot, same face, same clothes, same hairstyle"
-DEFAULT_STYLE = "cinematic, warm natural light, realistic, consistent colour grade"
-NEGATIVE = "Avoid: changing face, changing clothes, extra fingers, distorted hands, text, watermark, logo."
+DEFAULT_CHARACTER = ""
+DEFAULT_STYLE = "cinematic, warm natural light, realistic"
+VIDEO_PROMPT_CAP = 260
+IMAGE_PROMPT_CAP = 240
+NEGATIVE = ("Avoid: different person, changed face, changed hairstyle, "
+            "changed outfit, unlisted extra people, extra fingers, "
+            "distorted hands, text, watermark, logo.")
 STATUSES = ["planned", "copied", "generated", "downloaded", "failed"]
 
 BANNED_PHRASES = [
@@ -164,6 +168,558 @@ class _Rng:
 
     def pick(self, items):
         return items[self.next() % len(items)]
+
+
+# --- detailed character cards (v0.6.3) -----------------------------------
+# Flow does not understand "same character": every image/video prompt
+# repeats the FULL card below verbatim (age, face, hair, outfit, shoes,
+# mark, voice), plus the supporting card and place card. A user lock is
+# kept verbatim and only the missing attributes are filled in.
+_CARD_COLOURS = ["mustard-yellow", "maroon", "teal", "rust-orange",
+                 "deep-green", "navy-blue", "cream", "charcoal-grey",
+                 "brick-red", "sky-blue", "olive-green", "plum-purple",
+                 "white", "black", "brown", "grey", "red", "blue",
+                 "green", "yellow", "orange", "pink"]
+_CARD_SKIN = ["warm medium-brown", "golden-brown", "deep brown",
+              "light olive-brown", "rich brown"]
+_CARD_FACE = ["oval", "round", "long oval", "soft square", "heart-shaped"]
+_CARD_EYES = ["dark-brown almond", "black round", "hazel almond",
+              "dark-brown deep-set", "black almond"]
+_CARD_BROWS = ["straight black", "softly arched black", "thick dark-brown",
+               "neat dark-brown"]
+_CARD_NOSE = ["small straight", "straight medium", "broad rounded",
+              "narrow straight"]
+_CARD_LIPS = ["natural full", "medium natural", "full", "thin natural"]
+_CARD_HAIR_FEMALE = [
+    "waist-length black braid, centre parting",
+    "shoulder-length wavy dark-brown hair, side parting",
+    "long black high ponytail, centre parting",
+    "chest-length straight black hair behind both ears",
+    "long dark-brown twin braids, centre parting",
+]
+_CARD_HAIR_MALE = [
+    "short black hair, left parting",
+    "cropped black hair, short fringe",
+    "thick wavy black hair swept back",
+    "short dark-brown hair, right parting",
+    "close-cropped black hair, neat hairline",
+]
+_CARD_HAIR_OLD_FEMALE = [
+    "silver-grey low bun, centre parting",
+    "white-streaked black long braid",
+    "grey hair in a neat bun",
+]
+_CARD_HAIR_OLD_MALE = [
+    "short silver-grey hair, left parting",
+    "thin grey hair combed back",
+    "cropped white hair, neat hairline",
+]
+_CARD_FACIAL_HAIR = ["clean-shaven", "short black beard and moustache",
+                     "light black stubble", "neat moustache, clean-shaven cheeks"]
+# outfit tuples: top, bottom, shoes
+_CARD_OUTFITS_FEMALE = [
+    ("mustard-yellow dotted kameez, maroon dupatta",
+     "dark-blue shalwar", "scuffed white canvas shoes"),
+    ("teal knee-length kurta, white neckline embroidery",
+     "cream straight trousers", "brown flat sandals"),
+    ("rust-orange long shirt, black buttons, rolled sleeves",
+     "black wide-leg trousers", "black flat shoes"),
+    ("deep-green shalwar kameez, cream dupatta on right shoulder",
+     "cream shalwar", "worn brown sandals"),
+    ("navy-blue floral dress, three-quarter sleeves",
+     "dark-blue leggings", "white canvas shoes"),
+]
+_CARD_OUTFITS_MALE = [
+    ("brick-red checked shirt, sleeves rolled up",
+     "charcoal-grey trousers", "scuffed brown lace-up shoes"),
+    ("sky-blue shirt, top button open",
+     "navy-blue trousers", "black canvas shoes"),
+    ("olive-green kurta, wooden buttons",
+     "cream shalwar", "brown leather sandals"),
+    ("cream shirt, thin blue stripes",
+     "dark-blue jeans", "white trainers with grey laces"),
+    ("charcoal-grey zip jacket, white T-shirt",
+     "black trousers", "black running shoes"),
+]
+_CARD_OUTFITS_CHILD_FEMALE = [
+    ("mustard-yellow dotted kameez, maroon dupatta",
+     "dark-blue shalwar", "scuffed white canvas shoes"),
+    ("pink polka-dot frock, puff sleeves",
+     "white leggings", "red canvas shoes"),
+    ("sky-blue school shirt, navy collar",
+     "navy-blue school trousers", "black school shoes"),
+    ("deep-green kurta, yellow sleeve trim",
+     "cream shalwar", "brown sandals"),
+]
+_CARD_OUTFITS_CHILD_MALE = [
+    ("red zip jacket, white T-shirt",
+     "dark-blue jeans", "scuffed black canvas shoes"),
+    ("sky-blue school shirt, navy collar",
+     "navy-blue school trousers", "black school shoes"),
+    ("olive-green sweater, brown elbow patches",
+     "charcoal-grey trousers", "brown lace-up shoes"),
+    ("mustard-yellow T-shirt, black chest stripe",
+     "dark-blue shorts", "white canvas shoes"),
+]
+_CARD_OUTFITS_OLD_FEMALE = [
+    ("cream kameez, deep-green dupatta",
+     "cream shalwar", "soft brown sandals"),
+    ("plum-purple kurta, silver cuff trim",
+     "dark-grey shalwar", "black flat shoes"),
+    ("pale-blue shalwar kameez, white dupatta",
+     "white shalwar", "worn brown sandals"),
+]
+_CARD_OUTFITS_OLD_MALE = [
+    ("cream kurta, brown waistcoat",
+     "white shalwar", "brown leather sandals"),
+    ("charcoal-grey sweater, checked shirt",
+     "dark-brown trousers", "scuffed black shoes"),
+    ("pale-blue shalwar kameez, navy waistcoat",
+     "pale-blue shalwar", "brown sandals"),
+]
+_CARD_OUTFITS_SPORTS = [
+    ("deep-green cricket shirt, yellow trim, number 7",
+     "white cricket trousers", "white cricket shoes with green laces"),
+    ("brick-red running vest, white stripe",
+     "black running shorts", "white running shoes with red laces"),
+    ("navy-blue team shirt, sky-blue sleeves",
+     "white sports trousers", "white trainers with blue laces"),
+]
+_CARD_ACCESSORIES_FEMALE = ["thin silver bangle, right wrist",
+                            "small gold stud earrings",
+                            "black hair tie, left wrist",
+                            "silver ring, right hand"]
+_CARD_ACCESSORIES_MALE = ["black digital watch, left wrist",
+                          "brown leather bracelet, right wrist",
+                          "silver ring, left hand",
+                          "dark-blue cap in one hand"]
+_CARD_MARKS = ["small mole below left eye",
+               "faint scar through right eyebrow",
+               "light freckles across nose and cheeks",
+               "small mole, right cheek",
+               "tiny birthmark, left chin"]
+_CARD_VOICES_CHILD = ["clear young voice, quick Urdu accent, short bursts",
+                      "bright young voice, breathless, Punjabi Urdu accent",
+                      "soft young voice, faster when excited"]
+_CARD_VOICES_FEMALE = ["clear medium voice, calm Urdu accent, unhurried",
+                       "warm low voice, Punjabi Urdu accent, slow",
+                       "bright clear voice, Karachi Urdu accent, quick"]
+_CARD_VOICES_MALE = ["steady medium-deep voice, Punjabi Urdu accent",
+                     "clear medium voice, Karachi Urdu accent, quick",
+                     "warm deep voice, slow Urdu accent"]
+_CARD_GESTURES = ["tugs one sleeve when thinking",
+                  "taps two fingers on thumb when deciding",
+                  "pushes hair back when nervous",
+                  "folds then unfolds arms before answering",
+                  "looks down, smiles before honest answers"]
+_CARD_SUPPORT_NAMES_FEMALE = ["Rasheeda", "Shamim", "Razia", "Naseem",
+                              "Shazia", "Rubina", "Samina", "Farzana"]
+_CARD_SUPPORT_NAMES_MALE = ["Karim", "Ramzan", "Sadiq", "Rafiq",
+                            "Naseer", "Aslam", "Bashir", "Hanif"]
+_CARD_SUPPORT_NAMES_CHILD_FEMALE = ["Areeba", "Maham", "Noor", "Hira"]
+_CARD_SUPPORT_NAMES_CHILD_MALE = ["Ali", "Ahmed", "Hamza", "Usman"]
+
+
+def _card_colours_in(text):
+    low = text.lower()
+    return [c for c in _CARD_COLOURS if c in low]
+
+
+def _pick_distinct(rng, items, avoid_text):
+    avoid = _card_colours_in(avoid_text)
+    picked = rng.pick(items)
+    tries = 0
+    while avoid and any(c in str(picked).lower() for c in avoid) and tries < len(items):
+        picked = rng.pick(items)
+        tries += 1
+    return picked
+
+
+def _segment_detected(key, custom):
+    low = " " + (custom or "").lower() + " "
+    words = {
+        "identity": ["year-old", "years old", "boy", "girl", "woman", "man",
+                     "child", "kid", "old", "young", "grandmother",
+                     "grandfather", "mother", "father", "teen"],
+        "build": [" cm", "feet tall", "tall build", "short build", "slim",
+                  "heavy build", "stocky", "lean build"],
+        "skin": ["skin", "complexion"],
+        "face": ["face", "oval", "round-faced", "square-jawed"],
+        "eyes": ["eye", "eyes"],
+        "brows": ["eyebrow", "eyebrows", "brow", "brows"],
+        "nose": ["nose"],
+        "lips": ["lip", "lips", "mouth"],
+        "hair": ["hair", "braid", "ponytail", "bun", "hijab", "bald",
+                 "fringe", "parting", "dupatta over her head"],
+        "facial_hair": ["beard", "moustache", "mustache", "stubble",
+                        "clean-shaven", "clean shaven"],
+        "top": ["jacket", "shirt", "kameez", "kurta", "dress", "uniform",
+                "sweater", "coat", "hoodie", "blouse", "hijab", "frock",
+                "vest", "t-shirt", "waistcoat"],
+        "bottom": ["trousers", "pants", "jeans", "shalwar", "skirt",
+                   "shorts", "leggings"],
+        "shoes": ["shoes", "boots", "sandals", "trainers", "sneakers",
+                  "footwear"],
+        "accessory": ["watch", "bangle", "bracelet", "scarf", "glasses",
+                      "earring", "earrings", "necklace", "cap", "hat",
+                      "hijab", "ring"],
+        "mark": ["mole", "scar", "freckles", "birthmark"],
+        "voice": ["voice", "accent"],
+        "gesture": ["gesture", "habit", "tugs", "taps two fingers"],
+        "species": ["monkey", "cat", "dog", "goat", "dolphin", "elephant",
+                    "fox", "rabbit", "donkey", "horse", "lion", "tiger",
+                    "bear", "deer", "bird", "fish"],
+        "size": [" cm", "kg", "metres tall", "meters tall"],
+        "fur": ["fur", "coat", "feathers", "scales", "skin"],
+        "ears": ["ear", "ears"],
+        "tail": ["tail", "fin", "fluke"],
+        "marking": ["collar", "marking", "patch", "stripe", "spot"],
+        "paws": ["paw", "paws", "hoof", "hooves", "feet"],
+        "body": ["shell", "body", "metal", "plastic", "dented", "white",
+                 "round", "boxy"],
+        "head": ["head", "face panel", "visor"],
+        "limbs": ["arm", "arms", "leg", "legs", "wheel", "wheels"],
+        "lights": ["light", "lights", "led", "glowing"],
+        "damage": ["scratch", "scratches", "dent", "dented", "crack"],
+    }.get(key, [])
+    if key == "identity" and _re.search(r"\b\d{1,3}\s*(?:year|yr)", low):
+        return True
+    return any(w in low for w in words)
+
+
+def _assemble_card(custom, segments):
+    filled = [text for key, text in segments
+              if not (custom and _segment_detected(key, custom))]
+    if custom:
+        return custom.rstrip(" .") + "; " + "; ".join(filled) + "."
+    return "; ".join(filled) + "."
+
+
+def _human_age_gender(name, hero, kind, pronoun, topic_low):
+    female_names = {"Zainab", "Sana", "Maryam", "Fatima", "Mahnoor", "Iqra",
+                    "Nadia", "Farah", "Meera", "Ayesha", "Rani", "Elena",
+                    "Marta", "Bibi"}
+    female = pronoun == "she" or name in female_names or _has(
+        topic_low, ["woman", "girl", "mother", "sister", "grandmother",
+                    "queen", "princess", "witch", "lady", "hijab"])
+    hero_low = hero.lower()
+    if "grandmother" in hero_low or "old woman" in hero_low:
+        return "female", "grandmother", list(range(68, 83))
+    if "grandfather" in hero_low or "old man" in hero_low:
+        return "male", "grandfather", list(range(68, 83))
+    if kind == "child" or _has(hero_low, ["boy", "girl", "child", "kid"]):
+        return ("female" if female else "male",
+                "girl" if female else "boy", list(range(9, 14)))
+    if kind == "romance":
+        return ("female" if female else "male",
+                "woman" if female else "man", list(range(24, 35)))
+    if kind == "sports":
+        return ("female" if female else "male",
+                "young woman" if female else "young man", list(range(17, 28)))
+    if _has(hero_low, ["mother", "father"]):
+        return ("female" if female else "male",
+                "mother" if female else "father", list(range(34, 50)))
+    if kind == "nature" and name.startswith("Old "):
+        return "male", "old man", list(range(66, 80))
+    return ("female" if female else "male",
+            "woman" if female else "man", list(range(24, 46)))
+
+
+def _human_card(rng, name, hero, kind, pronoun, topic_low, custom="",
+                avoid_text="", age_gender=None, role_label=None):
+    if age_gender is None:
+        gender, label, ages = _human_age_gender(name, hero, kind, pronoun,
+                                                topic_low)
+    else:
+        gender, label, ages = age_gender
+    if role_label:
+        label = role_label
+    age = rng.pick(ages)
+    child = age < 16
+    old = age >= 60
+    if child:
+        heights = list(range(128, 153))
+        builds = ["slim", "small wiry", "slight"]
+    elif old:
+        heights = list(range(150, 168)) if gender == "female" else list(range(160, 176))
+        builds = ["slight", "lean", "rounded"]
+    elif gender == "female":
+        heights = list(range(155, 172))
+        builds = ["slim", "average", "rounded", "athletic"]
+    else:
+        heights = list(range(166, 185))
+        builds = ["lean", "average", "broad", "athletic"]
+    height = rng.pick(heights)
+    build = rng.pick(builds)
+    if old:
+        hair_pool = (_CARD_HAIR_OLD_FEMALE if gender == "female"
+                     else _CARD_HAIR_OLD_MALE)
+        outfit_pool = (_CARD_OUTFITS_OLD_FEMALE if gender == "female"
+                       else _CARD_OUTFITS_OLD_MALE)
+    elif child:
+        hair_pool = _CARD_HAIR_FEMALE if gender == "female" else _CARD_HAIR_MALE
+        outfit_pool = (_CARD_OUTFITS_CHILD_FEMALE if gender == "female"
+                       else _CARD_OUTFITS_CHILD_MALE)
+    else:
+        hair_pool = _CARD_HAIR_FEMALE if gender == "female" else _CARD_HAIR_MALE
+        outfit_pool = (_CARD_OUTFITS_FEMALE if gender == "female"
+                       else _CARD_OUTFITS_MALE)
+    if kind == "sports" and not child and not old:
+        outfit_pool = _CARD_OUTFITS_SPORTS
+    hair = _pick_distinct(rng, hair_pool, avoid_text)
+    top, bottom, shoes = _pick_distinct(rng, outfit_pool, avoid_text)
+    accessory = rng.pick(_CARD_ACCESSORIES_FEMALE if gender == "female"
+                         else _CARD_ACCESSORIES_MALE)
+    voice = rng.pick(_CARD_VOICES_CHILD if child else
+                     _CARD_VOICES_FEMALE if gender == "female"
+                     else _CARD_VOICES_MALE)
+    segments = [
+        ("identity", f"{name}, {age}-year-old {label}"),
+        ("build", f"{height} cm, {build} build"),
+        ("skin", f"{rng.pick(_CARD_SKIN)} skin"),
+        ("face", f"{rng.pick(_CARD_FACE)} face"),
+        ("eyes", f"{rng.pick(_CARD_EYES)} eyes"),
+        ("brows", f"{rng.pick(_CARD_BROWS)} brows"),
+        ("nose", f"{rng.pick(_CARD_NOSE)} nose"),
+        ("lips", f"{rng.pick(_CARD_LIPS)} lips"),
+        ("hair", hair),
+    ]
+    if gender == "male" and age >= 18:
+        segments.append(("facial_hair", rng.pick(_CARD_FACIAL_HAIR)))
+    segments += [
+        ("top", top), ("bottom", bottom), ("shoes", shoes),
+        ("accessory", accessory), ("mark", rng.pick(_CARD_MARKS)),
+        ("voice", voice), ("gesture", rng.pick(_CARD_GESTURES)),
+    ]
+    card = _assemble_card(custom, segments)
+    reminder = f"{name} — {hair}, {top}, {shoes}"
+    return {"card": card, "reminder": reminder, "hair": hair, "top": top,
+            "age": age, "gender": gender, "name": name}
+
+
+def _animal_card(rng, name, hero, custom=""):
+    species = hero.replace("the ", "").strip() or "animal"
+    sizes = {
+        "monkey": "55 cm tall sitting, lean long arms",
+        "cat": "about 45 cm long, slim body with a long balancing tail",
+        "dog": "about 55 cm tall at the shoulder, sturdy body",
+        "goat": "about 70 cm tall at the shoulder, narrow body and thin legs",
+        "dolphin": "about 2 metres long, smooth torpedo-shaped body",
+        "elephant": "about 2.6 metres tall at the shoulder, massive rounded body",
+        "fox": "about 45 cm tall at the shoulder, slim body and bushy tail",
+        "rabbit": "about 35 cm long, compact rounded body",
+        "donkey": "about 1.1 metres tall at the shoulder, sturdy narrow body",
+        "horse": "about 1.6 metres tall at the shoulder, muscular body",
+        "lion": "about 1.1 metres tall at the shoulder, powerful body",
+        "tiger": "about 1 metre tall at the shoulder, muscular striped body",
+        "bear": "about 1.2 metres tall on all fours, heavy rounded body",
+        "deer": "about 1 metre tall at the shoulder, slender body and thin legs",
+        "bird": "about 25 cm long, light rounded body",
+        "fish": "about 30 cm long, streamlined body",
+    }
+    furs = {
+        "monkey": "grey-brown fur, cream chest and belly",
+        "cat": "orange tabby fur with darker stripes on the back and tail",
+        "dog": "short sandy-brown fur with a white chest patch",
+        "goat": "rough white and light-brown patched fur",
+        "dolphin": "smooth blue-grey skin, paler underneath",
+        "elephant": "wrinkled grey skin with sparse dark hairs",
+        "fox": "rust-orange fur, cream chest, black lower legs",
+        "rabbit": "soft grey-brown fur with a white underside",
+        "donkey": "short grey-brown fur with a pale muzzle and belly",
+        "horse": "glossy chestnut-brown coat with a black mane and tail",
+        "lion": "short tawny-gold fur with a darker brown mane",
+        "tiger": "orange fur with bold black stripes and a white belly",
+        "bear": "thick dark-brown fur",
+        "deer": "reddish-brown fur with pale spots along the sides",
+        "bird": "blue-grey feathers with a rust-red breast",
+        "fish": "silver-blue scales with a darker blue back",
+    }
+    ears = {
+        "monkey": "round sideways ears, left edge torn",
+        "cat": "pointed ears with pale pink inner ears",
+        "dog": "floppy dark-brown ears",
+        "goat": "long drooping ears and short curved horns",
+        "dolphin": "small ear openings behind the eyes, curved dorsal fin",
+        "elephant": "very large fan-shaped ears",
+        "fox": "tall pointed ears with black backs",
+        "rabbit": "long upright ears with pale inner ears",
+        "donkey": "very long upright ears with pale inner ears",
+        "horse": "short pointed ears that swivel toward sounds",
+        "lion": "round ears half-hidden in the mane",
+        "tiger": "round ears with white spots on the backs",
+        "bear": "small round ears",
+        "deer": "large oval ears that turn toward sounds",
+        "bird": "small ear openings hidden under smooth head feathers",
+        "fish": "small gill covers behind the head",
+    }
+    tails = {
+        "monkey": "long curling tail, darker tip",
+        "cat": "long striped tail with a white tip",
+        "dog": "medium tail carried high, white tip",
+        "goat": "short upright tail",
+        "dolphin": "broad horizontal tail fluke with a centre notch",
+        "elephant": "thin tail with a tuft of dark hair at the end",
+        "fox": "very bushy tail with a white tip",
+        "rabbit": "short round white tail",
+        "donkey": "thin tail with a dark tuft at the end",
+        "horse": "long black tail reaching the hocks",
+        "lion": "long tail with a dark tuft at the end",
+        "tiger": "long striped tail with a dark tip",
+        "bear": "very short tail",
+        "deer": "short tail, white underneath",
+        "bird": "short forked tail",
+        "fish": "forked tail fin with translucent edges",
+    }
+    size = sizes.get(species, "small compact body")
+    fur = furs.get(species, "short brown fur with a paler belly")
+    ear = ears.get(species, "small rounded ears")
+    tail = tails.get(species, "medium tail with a darker tip")
+    marking = rng.pick([
+        "thin red collar with a small brass bell",
+        "blue woven collar with a round metal tag",
+        "pale patch over the left eye",
+        "dark patch on the right front leg",
+    ])
+    if species in ("dolphin", "fish", "bird", "elephant", "lion", "tiger",
+                   "bear", "deer"):
+        marking = rng.pick([
+            "pale patch over the left eye",
+            "small scar on the right side of the face",
+            "darker patch on the left shoulder",
+        ])
+    eyes = rng.pick(["large dark-brown round eyes",
+                     "amber-brown round eyes",
+                     "dark glossy round eyes"])
+    paws = {
+        "dolphin": "two smooth pectoral flippers",
+        "fish": "translucent side fins",
+        "bird": "thin grey legs and three-toed feet",
+        "elephant": "thick column legs and wide flat feet",
+        "goat": "thin legs and dark split hooves",
+        "deer": "thin legs and dark split hooves",
+        "horse": "long legs and dark hooves",
+        "donkey": "thin legs and dark hooves",
+    }.get(species, "dark paws with short blunt claws")
+    voice = {
+        "monkey": "sharp chattering calls, rising when excited",
+        "cat": "short clear meows",
+        "dog": "short friendly barks",
+        "goat": "bleating calls with a wobble at the end",
+        "dolphin": "clicking and whistling sounds",
+        "bird": "short repeated chirps",
+    }.get(species, "soft natural animal sounds, no human speech")
+    segments = [
+        ("species", f"{name}, a young {species}"),
+        ("size", size), ("fur", fur),
+        ("face", "face with darker muzzle" if species not in
+         ("dolphin", "fish", "bird") else "smooth rounded head"),
+        ("ears", ear), ("tail", tail), ("marking", marking),
+        ("eyes", eyes), ("paws", paws), ("voice", voice),
+        ("gesture", rng.pick([
+            "tilts head left at new things",
+            "checks over one shoulder twice",
+            "watches two seconds before deciding",
+        ])),
+    ]
+    card = _assemble_card(custom, segments)
+    return {"card": card, "reminder": f"{name} — {fur}, {ear}, {marking}",
+            "hair": fur, "top": marking, "age": None, "gender": "animal",
+            "name": name}
+
+
+def _robot_card(rng, name, hero, custom=""):
+    body = rng.pick([
+        "rounded white plastic body with a teal chest panel",
+        "boxy cream metal body, rust-orange panels",
+        "small round silver-grey body with a navy-blue chest panel",
+    ])
+    head = rng.pick([
+        "round head with a dark glass face panel",
+        "dome head, smooth black visor",
+        "small square head with rounded corners and a dark screen face",
+    ])
+    eyes = rng.pick([
+        "two round cyan glowing eyes",
+        "two oval amber glowing eyes",
+        "two round green glowing eyes",
+    ])
+    limbs = rng.pick([
+        "short jointed arms with three-finger hands and two stubby legs with flat feet",
+        "thin jointed arms with round gripper hands and small wheels instead of feet",
+        "short mitten hands, wide rubber feet",
+    ])
+    lights = rng.pick([
+        "small red battery light on the chest",
+        "round blue status light in the centre of the chest",
+        "thin green chest light strip",
+    ])
+    damage = rng.pick([
+        "left scratches, dented lower corner",
+        "scuffed paint on both hands and a cracked sticker on the chest",
+        "dust in the joints and one loose panel screw",
+    ])
+    voice = rng.pick([
+        "soft electronic voice, medium pitch, polite and slightly hesitant",
+        "clear synthetic voice with a gentle Urdu accent and careful pace",
+        "small beeping electronic voice, cheerful but never loud",
+    ])
+    segments = [
+        ("species", f"{name}, a small household robot"),
+        ("size", "70 cm tall"),
+        ("body", body), ("head", head), ("eyes", eyes),
+        ("limbs", limbs), ("lights", lights), ("damage", damage),
+        ("voice", voice),
+        ("gesture", rng.pick([
+            "tilts the whole head left when puzzled",
+            "raises both hands before apologising",
+            "rocks side to side once before moving",
+        ])),
+    ]
+    card = _assemble_card(custom, segments)
+    return {"card": card, "reminder": f"{name} — {body}, {eyes}, {lights}",
+            "hair": body, "top": lights, "age": None, "gender": "robot",
+            "name": name}
+
+
+def _supporting_card(rng, other, protagonist, protagonist_name):
+    low = other.lower()
+    if "grandmother" in low or "old woman" in low:
+        gender, label, ages = "female", "grandmother", list(range(68, 82))
+        names = _CARD_SUPPORT_NAMES_FEMALE
+    elif "grandfather" in low or "old man" in low or "fisherman" in low:
+        gender, label, ages = "male", "old man", list(range(66, 80))
+        names = _CARD_SUPPORT_NAMES_MALE
+    elif "granddaughter" in low or "girl" in low:
+        gender, label, ages = "female", "girl", list(range(8, 13))
+        names = _CARD_SUPPORT_NAMES_CHILD_FEMALE
+    elif "boy" in low or "kid" in low:
+        gender, label, ages = "male", "boy", list(range(9, 15))
+        names = _CARD_SUPPORT_NAMES_CHILD_MALE
+    elif "sister" in low:
+        gender, label, ages = "female", "older sister", list(range(16, 24))
+        names = _CARD_SUPPORT_NAMES_FEMALE
+    elif "wife" in low or "woman" in low or "mother" in low:
+        gender, label, ages = "female", "woman", list(range(28, 46))
+        names = _CARD_SUPPORT_NAMES_FEMALE
+    elif "coach" in low:
+        gender, label, ages = "male", "coach", list(range(38, 54))
+        names = _CARD_SUPPORT_NAMES_MALE
+    elif "stranger" in low:
+        gender = "male" if protagonist.get("gender") == "female" else "female"
+        label = "woman" if gender == "female" else "man"
+        ages = list(range(24, 36))
+        names = (_CARD_SUPPORT_NAMES_FEMALE if gender == "female"
+                 else _CARD_SUPPORT_NAMES_MALE)
+    else:
+        gender, label, ages = "male", "man", list(range(30, 52))
+        names = _CARD_SUPPORT_NAMES_MALE
+    name = rng.pick([n for n in names if n != protagonist_name] or names)
+    avoid = protagonist.get("hair", "") + " " + protagonist.get("top", "")
+    return _human_card(rng, name, other, "drama",
+                       "she" if gender == "female" else "he", low,
+                       avoid_text=avoid,
+                       age_gender=(gender, label, ages), role_label=label)
 
 
 # --- slot lexicons --------------------------------------------------------
@@ -929,15 +1485,13 @@ _BEAT_NAMES = ["Hook", "Goal", "Obstacle", "Turning point", "Ending"]
 def _negative(kind, genre):
     base = NEGATIVE
     if kind == "animal":
-        base += " No extra legs, no extra tail, no human hands, no human face, no species change."
+        base += " No extra legs/tail, human hands/face, species change."
     if kind == "scifi":
-        base += " No human face on the robot, no extra arms."
+        base += " No human robot face/extra arms."
     if kind == "horror" or genre == "horror":
-        base += " No bright daylight."
+        base += " No daylight."
     if kind == "sports":
-        base += " No extra players, no changing scoreboard numbers."
-    if kind == "romance":
-        base += " No extra people at the table."
+        base += " No extra players/scoreboard changes."
     return base
 
 
@@ -948,7 +1502,7 @@ def _words(text):
 def _clamp_prompt(text, cap, negative):
     if _words(text) <= cap:
         return text
-    for marker in ["Face and body:", "Place:", "Ambience:", "Natural motion"]:
+    for marker in ["Face and body:", "Ambience:", "Natural motion"]:
         text = _re.sub(_re.escape(marker) + r"[^.]*\. ", "", text)
         if _words(text) <= cap:
             return text
@@ -997,11 +1551,34 @@ def _extract_slots(topic, kind):
     }
 
 
+def _compact_prompt_text(text, name, hero, other, support_name, place_short,
+                         time, max_words=None):
+    out = text
+    other_cap = other[0].upper() + other[1:]
+    out = out.replace(other_cap, support_name).replace(other, support_name)
+    out = out.replace(f"{name}, {hero},", name)
+    out = out.replace(f"{name} ({hero})", name)
+    out = out.replace(hero, name)
+    out = out.replace(f"at {place_short}", "there")
+    out = out.replace(place_short, "the place")
+    out = out.replace(f"in the {time}", "")
+    out = out.replace("close at hand", "in hand")
+    out = out.replace("just entering frame", "entering")
+    out = out.replace("not yet in frame", "off-screen")
+    out = " ".join(out.split()).replace(" ,", ",").replace(" .", ".")
+    if max_words and _words(out) > max_words:
+        out = " ".join(out.split()[:max_words]).rstrip(",;")
+        cut = max(out.rfind(","), out.rfind(" — "))
+        if cut > len(out) * 0.55:
+            out = out[:cut].rstrip(",;")
+    return out.rstrip(".")
+
+
 def plan(topic_raw, character_raw="", style_raw="", aspect="9:16", seed_offset=0):
     # Char caps + control/bidi stripping (red team: 100k single-token
     # lock produced 101k-char prompts; 1M-char topic froze the UI).
     topic = _strip_controls(topic_raw, 280) or "a small hero with a big dream"
-    character = _strip_controls(character_raw, 240) or DEFAULT_CHARACTER
+    character = _strip_controls(character_raw, 130)
     style = _strip_controls(style_raw, 240) or DEFAULT_STYLE
     safe_aspect = "16:9" if aspect == "16:9" else "9:16"
     genre = detect_genre(topic)
@@ -1054,6 +1631,28 @@ def plan(topic_raw, character_raw="", style_raw="", aspect="9:16", seed_offset=0
         other = "the coach, cap in hand"
     palette = rng.pick(cfg["palettes"])
     theme = rng.pick(cfg["themes"])
+    # Detailed cards use independent seeded streams so story picks do
+    # not shift, while topic+seedOffset still recasts the look.
+    card_rng = _Rng(_seed(_normalize_topic(topic) + "#" +
+                          str(int(seed_offset)) + "#character"))
+    animal_species = ["monkey", "cat", "dog", "goat", "dolphin",
+                      "elephant", "fox", "rabbit", "donkey", "horse",
+                      "lion", "tiger", "bear", "deer", "bird", "fish"]
+    if kind == "animal" or hero.replace("the ", "") in animal_species:
+        protagonist_card = _animal_card(card_rng, name, hero, character)
+    elif "robot" in hero or "alien" in hero:
+        protagonist_card = _robot_card(card_rng, name, hero, character)
+    else:
+        protagonist_card = _human_card(
+            card_rng, name, hero, kind, pronoun,
+            _normalize_topic(topic), character)
+    support_rng = _Rng(_seed(_normalize_topic(topic) + "#" +
+                             str(int(seed_offset)) + "#supporting"))
+    supporting_card = _supporting_card(support_rng, other,
+                                       protagonist_card, name)
+    _palette_short = ", ".join(palette.split(", ")[:2])
+    place_card = (f"{place_detail}; {_palette_short}; {time} light "
+                  f"camera-left, shadows camera-right")
     goal_verb = goal.split()[0] if goal.split() else "try"
     goal_ing = goal_verb + "ing" if not goal_verb.endswith("e") else goal_verb[:-1] + "ing"
     if goal_verb in ("get", "say", "win", "guard", "fix"):
@@ -1086,19 +1685,19 @@ def plan(topic_raw, character_raw="", style_raw="", aspect="9:16", seed_offset=0
     title = rng.pick(title_variants)
     logline = (f"At {place_short} in the {time}, {name} ({hero}) sets out to "
                f"{goal}, with {prop_detail} and {obstacle} in the way.")
+    protagonist = protagonist_card["card"]
     if custom_lock:
-        protagonist = (f"As locked by you: {character}. Script name: {name}. "
-                       f"Your lock wins over any invented detail in this script.")
-    else:
-        protagonist = (f"{name}, {hero}. Look (locked every shot): {character}.")
+        protagonist += (" Your lock is kept verbatim at the start of the "
+                        "card; only missing details were filled in.")
     bible = (
         f"TITLE: {title}\n"
         f"LOGLINE: {logline}\n"
         f"PROTAGONIST: {protagonist}\n"
+        f"SUPPORTING CHARACTER: {other[0].upper() + other[1:]} — {supporting_card['card']}\n"
         f"WANTS TODAY: to {goal}.\n"
         f"AFRAID OF: {F(cfg['fear'])}.\n"
         f"SMALL HABIT: {name} {F(cfg['habit'])}.\n"
-        f"PLACE: {place_detail} ({place_short}). Every shot stays at {place_short}; "
+        f"PLACE: {place_card} ({place_short}). Every shot stays at {place_short}; "
         f"the dressing does not change between cuts.\n"
         f"TIME AND LIGHT: {time}. {_TIME_LIGHT[time]}. The {time} light is the "
         f"same in the bible and in every shot heading, so the film reads as one stretch of {time}.\n"
@@ -1108,14 +1707,16 @@ def plan(topic_raw, character_raw="", style_raw="", aspect="9:16", seed_offset=0
         f"COLOUR PALETTE: {palette}.\n"
         f"SOUND WORLD: {cfg['sounds']}.\n"
         f"THEME, PLAINLY: {theme}\n"
-        f"CONTINUITY BIBLE: same face, hair, clothes with exact colours and shoes "
-        f"in every shot ({character}); same {place_short} dressing; light always from the "
-        f"same side; the {prop_short} stays in the same hand unless a shot shows it change hands. "
+        f"CONTINUITY BIBLE: Flow is not told 'same character'; the full "
+        f"character card is repeated verbatim in every image and video prompt: "
+        f"{protagonist_card['card']} Supporting card repeated whenever that "
+        f"character appears: {supporting_card['card']} Place card repeated in "
+        f"every prompt: {place_card}. Light always enters from camera-left; "
+        f"the {prop_short} stays in the same hand unless a shot shows it change hands. "
         f"Each shot ends on an exact frame, and the next shot opens on that same frame."
     )
 
-    lock = (f"Character lock: {character}. Style lock: {style}. "
-            f"Aspect ratio {safe_aspect}. Genre: {genre}.")
+    style_lock = f"Style: {style}; aspect {safe_aspect}."
     negative = _negative(kind, genre)
     opening_in = (f"Opening frame: {name}, {hero}, at {place_short} in the {time}, "
                   f"{prop_def} close at hand, {other} not yet in frame.")
@@ -1132,6 +1733,7 @@ def plan(topic_raw, character_raw="", style_raw="", aspect="9:16", seed_offset=0
         continuity_out = F(out_frame)
         block = (
             f"SHOT {i + 1} — {place_short}, {time}, {heading} (8 seconds)\n"
+            f"Visual lock: {protagonist_card['reminder']}.\n"
             f"Continuity IN: {continuity_in}\n"
             f"0-2s: {F(a0)}.\n"
             f"2-5s: {F(a1)}.\n"
@@ -1145,49 +1747,75 @@ def plan(topic_raw, character_raw="", style_raw="", aspect="9:16", seed_offset=0
             f"Continuity OUT: {continuity_out}"
         )
         script_blocks.append(block)
-        spoken = f"{speaker} says, {delivery}: \"{F(line)}\""
-        continuity_in_prompt = continuity_in.replace("Opening frame: ", "")
-        core_prompt = (
-            f"{lock} Shot {i + 1} of 5, 8 seconds, {F(camera)}. "
-            f"Opening frame must match exactly: {continuity_in_prompt} "
-            f"Then, in order: {F(a0)}; {F(a1)}; {F(a2)}. "
-            f"Face and body: {F(expression)}. "
-            f"Dialogue, spoken naturally with the pauses as written: {spoken} "
-            f"End frame must match exactly: {continuity_out}. {negative}"
-        )
-        video_prompt = core_prompt
-        for extra in [f"Place: {place_detail}. Palette: {palette}.",
+        spoken = f"{speaker}: \"{F(line)}\" ({delivery})"
+        if speaker_kind == "other":
+            spoken = f"{supporting_card['name']}: \"{F(line)}\" ({delivery})"
+        action_raw = f"{F(a0)}; {F(a1)}; {F(a2)}"
+        support_appears = (
+            speaker_kind == "other" or
+            other.lower() in (action_raw + " " + continuity_in + " " +
+                              continuity_out).lower())
+        cards = f"Character: {protagonist_card['card']} "
+        if support_appears:
+            cards += f"Supporting: {supporting_card['card']} "
+        cards += f"Place: {place_card}. "
+
+        def compact(text, max_words=None):
+            return _compact_prompt_text(
+                text, name, hero, other, supporting_card["name"],
+                place_short, time, max_words)
+
+        def build_video(action_words, frame_words, camera_words):
+            clauses = [compact(c, action_words)
+                       for c in action_raw.split("; ")]
+            return (
+                f"{cards}{style_lock} Shot {i + 1}/5, 8s, "
+                f"{compact(F(camera), camera_words)}. "
+                f"Start frame: {compact(continuity_in.replace('Opening frame: ', ''), frame_words)}. "
+                f"Action: {'; '.join(clauses)}. "
+                f"Dialogue: {spoken} "
+                f"End frame: {compact(continuity_out, frame_words)}. {negative}"
+            )
+
+        video_prompt = build_video(14, 11, 9)
+        for action_words, frame_words, camera_words in [
+                (13, 10, 8), (12, 9, 8), (11, 9, 7), (10, 8, 6),
+                (9, 8, 5), (8, 7, 4), (7, 7, 4), (6, 6, 3), (5, 5, 2), (4, 4, 2), (3, 3, 1)]:
+            if _words(video_prompt) <= VIDEO_PROMPT_CAP:
+                break
+            video_prompt = build_video(action_words, frame_words,
+                                       camera_words)
+        for extra in [f"Face and body: {F(expression)}.",
                       f"Ambience: {cfg['sounds']}.",
-                      f"The {prop_short} stays consistent and in the same hand unless shown changing hands.",
+                      f"The {prop_short} stays in the same hand unless shown changing hands.",
                       "Natural motion, no jump cuts inside the shot."]:
             candidate = video_prompt.replace(negative, extra + " " + negative)
-            if _words(candidate) <= 190:
+            if _words(candidate) <= VIDEO_PROMPT_CAP:
                 video_prompt = candidate
-        if _words(video_prompt) > 190:
-            video_prompt = (
-                f"{lock} Shot {i + 1} of 5, 8 seconds, {F(camera)}. "
-                f"Opening frame must match exactly: {continuity_in_prompt} "
-                f"Action in order: {F(a0)}; {F(a1)}; {F(a2)}. "
-                f"Dialogue: {spoken} "
-                f"End frame must match exactly: {continuity_out}. {negative}"
+
+        def build_image(frame_words, with_expression, with_prop_detail):
+            prop_text = (f"The {prop_short} ({prop_detail}) is visible. "
+                         if with_prop_detail else
+                         f"The {prop_short} is visible. ")
+            expression_text = (f"Face and body: {F(expression)}. "
+                               if with_expression else "")
+            return (
+                f"{cards}{style_lock} First-frame still, shot {i + 1}/5, "
+                f"exact start frame: {compact(continuity_in, frame_words)}. "
+                f"{prop_text}{expression_text}"
+                f"Photoreal still, {time} light camera-left, no motion blur. "
+                f"{negative}"
             )
-        video_prompt = _clamp_prompt(video_prompt, 200, negative)
-        if _words(video_prompt) < 110:
-            video_prompt += (
-                f" Keep the same clothes, shoes, hair and face as the character lock, "
-                f"the same {time} light direction at {place_short}, and the same background "
-                f"dressing as the opening frame; small natural imperfections stay, nothing "
-                f"looks staged or polished, and the camera move stays slow enough to read "
-                f"every action with the {prop_short}."
-            )
-        image_prompt = (
-            f"{lock} First-frame still for shot {i + 1} of 5, matching this exact "
-            f"opening frame: {continuity_in} Place: {place_detail}. Palette: {palette}. "
-            f"The {prop_short} ({prop_detail}) is visible and consistent. "
-            f"Face and body: {F(expression)}. "
-            f"Photoreal still, {time} light from the same side as the film, no motion blur. {negative}"
-        )
-        image_prompt = _clamp_prompt(image_prompt, 180, negative)
+
+        image_prompt = build_image(18, True, True)
+        for frame_words, with_expression, with_prop_detail in [
+                (16, True, False), (14, False, False), (12, False, False),
+                (10, False, False), (8, False, False), (6, False, False),
+                (4, False, False)]:
+            if _words(image_prompt) <= IMAGE_PROMPT_CAP:
+                break
+            image_prompt = build_image(frame_words, with_expression,
+                                       with_prop_detail)
         shots.append({
             "index": i + 1,
             "beat": _BEAT_NAMES[i],
@@ -1217,6 +1845,10 @@ def plan(topic_raw, character_raw="", style_raw="", aspect="9:16", seed_offset=0
 
     return {
         "topic": topic, "character": character, "style": style,
+        "character_card": protagonist_card["card"],
+        "supporting_card": supporting_card["card"],
+        "place_card": place_card,
+        "visual_reminder": protagonist_card["reminder"],
         "aspect": safe_aspect, "genre": genre, "kind": kind,
         "title": title, "logline": logline, "bible": bible,
         "story": full_script, "script": full_script,
@@ -1227,6 +1859,10 @@ def plan(topic_raw, character_raw="", style_raw="", aspect="9:16", seed_offset=0
             "place_short": place_short, "place_detail": place_detail,
             "prop_short": prop_short, "prop_detail": prop_detail,
             "time": time, "name": name, "other": other,
+            "character_card": protagonist_card["card"],
+            "supporting_card": supporting_card["card"],
+            "place_card": place_card,
+            "visual_reminder": protagonist_card["reminder"],
         },
         "total_credits": sum(s["credits"] for s in shots),
         "total_seconds": sum(s["seconds"] for s in shots),
