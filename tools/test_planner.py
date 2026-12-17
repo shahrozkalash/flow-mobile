@@ -76,7 +76,7 @@ check("allowBackup false", 'android:allowBackup="false"' in manifest)
 check("self-test present", "runSelfTest" in main)
 check("visible error box present", "showError" in main and "errorView" in main)
 check("no swallowed empty catch", "catch (e: Exception) {}" not in main and "catch (e: Exception) { }" not in main)
-check("clip joining honestly marked later round", "later round" in main and "does not fake a join" in main)
+check("clip joining real, no fake-join text left", "Join into film" in main and "later round" not in main)
 
 # --- v2 full-auto accessibility audit ---
 auto = (ROOT / "app/src/main/java/com/sheroz/flowmobile/AutoRun.kt").read_text()
@@ -92,9 +92,9 @@ check("config flagReportViewIds", "flagReportViewIds" in config)
 check("config flagRetrieveInteractiveWindows (keyboard-open layout)",
       "flagRetrieveInteractiveWindows" in config)
 check("service finds Flow window under keyboard", "flowRoot()" in svc and "windows.firstNotNullOfOrNull" in svc)
-check("version 0.5.0 / versionCode 10",
-      'versionName = "0.5.0"' in (ROOT / "app/build.gradle.kts").read_text()
-      and "versionCode = 10" in (ROOT / "app/build.gradle.kts").read_text())
+check("version 0.6.0 / versionCode 11",
+      'versionName = "0.6.0"' in (ROOT / "app/build.gradle.kts").read_text()
+      and "versionCode = 11" in (ROOT / "app/build.gradle.kts").read_text())
 check("service guarded by BIND_ACCESSIBILITY_SERVICE",
       'android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"' in manifest)
 check("only launcher + accessibility service exported, no receiver",
@@ -715,6 +715,81 @@ check("design: DESIGN.md analysis + tokens",
 check("design: zero new dependencies",
       (ROOT / "app/build.gradle.kts").read_text().count("Implementation") == 1)
 
+
+# --- JOIN v0.6.0: lossless concat + gallery save static checks ---
+joiner = (ROOT / "app/src/main/java/com/sheroz/flowmobile/Joiner.kt").read_text()
+film = (ROOT / "app/src/main/java/com/sheroz/flowmobile/FilmJoiner.kt").read_text()
+provider = (ROOT / "app/src/main/java/com/sheroz/flowmobile/JoinedFilmProvider.kt").read_text()
+check("join: Joiner.kt is pure (no android imports)",
+      "import android" not in joiner)
+check("join: pure math present (offsets/pts/monotonic/mismatch/filename/path)",
+      all(t in joiner for t in ["segmentOffsetsUs", "outputPtsUs",
+          "MonotonicPts", "fun mismatches", "filmFileName",
+          'GALLERY_RELATIVE_PATH = "Movies/FlowMobile"',
+          "MAX_CLIPS = 5", "moved(list"]))
+check("join: stream-copy concat via MediaExtractor/MediaMuxer, no codec encode",
+      all(t in film for t in ["MediaExtractor", "MediaMuxer",
+          "MUXER_OUTPUT_MPEG_4", "writeSampleData", "readSampleData",
+          "BUFFER_FLAG_KEY_FRAME", "SAMPLE_FLAG_SYNC"])
+      and "createEncoderByType" not in film and "MediaCodec.create" not in film)
+check("join: audio track copied with same offsets",
+      "outAudioTrack" in film and "audioShifter" in film
+      and "selectTrack(probed.audioTrack)" in film)
+check("join: mismatch refuses before output, no transcode fallback",
+      film.index("Joiner.mismatches") < film.index("MediaMuxer(outFile")
+      and "does not" in film and "re-encode mismatched" in film)
+check("join: keyframe + encrypted + partial guards",
+      all(t in film for t in ["does not start on a keyframe",
+          "SAMPLE_FLAG_ENCRYPTED", "SAMPLE_FLAG_PARTIAL_FRAME"]))
+check("join: cancel + partial file deleted + verify before success",
+      "isCancelled" in film and "outFile.delete()" in film
+      and "failed verification" in film and "readDurationUs" in film)
+check("join: gallery MediaStore API29+ IS_PENDING pattern, version-guarded",
+      all(t in film for t in ["Build.VERSION_CODES.Q", "IS_PENDING",
+          "RELATIVE_PATH", "VOLUME_EXTERNAL_PRIMARY", "saveViaMediaStore"])
+      and "WRITE_EXTERNAL_STORAGE" not in film.replace(
+          "would need WRITE_EXTERNAL_STORAGE", ""))
+check("join: API26-28 fallback app Movies + honest explanation",
+      "saveToAppMovies" in film and "DIRECTORY_MOVIES" in film
+      and "does not ask for" in film)
+check("join: provider not exported, traversal-guarded, mp4 only",
+      'android:exported="false"' in manifest
+      and "JoinedFilmProvider" in manifest
+      and "canonicalFile" in provider and "endsWith(\".mp4\")" in provider
+      and "Read-only" in provider)
+check("join: still zero uses-permission with joining",
+      "<uses-permission" not in manifest)
+check("join: studio UI (import cap 5, reorder, remove, meta, total)",
+      all(t in main for t in ["Clips — Join studio", "Joiner.MAX_CLIPS",
+          "moveClip", "removeClip", "clipMetaLine", "Total film:",
+          "takePersistableUriPermission"]))
+check("join: big join/save buttons + progress + cancel + share/open",
+      all(t in main for t in ["Join into film", "Save to gallery",
+          "joinProgress", "Cancel join", "Share film", "Open film",
+          "FLAG_GRANT_READ_URI_PERMISSION"]))
+check("join: clip list persisted independently of project",
+      "KEY_CLIPS" in main and "fun saveClips" in main
+      and "fun loadClips" in main and "persistJoinedState" in main)
+check("join: filmstrip joined state",
+      "Joined film ·" in main and "FILM" in main)
+check("join: errors pinned visible on mismatch",
+      "joinStatusView.text = msg" in main and "showError(msg)" in main)
+joiner_test = (ROOT / "app/src/test/java/com/sheroz/flowmobile/JoinerTest.kt").read_text()
+check("join: JoinerTest covers math/mismatch/filename/path/reorder",
+      all(t in joiner_test for t in ["segmentOffsetsAccumulate",
+          "monotonicGuardNudgesOnlyOnOverlap", "resolutionAndCodecMismatchNamed",
+          "audioMismatchNamed", "filmFileNameSanitised", "reorderMovesAndClamps",
+          "Movies/FlowMobile"]))
+workflow = (ROOT / ".github/workflows/build-apk.yml").read_text()
+check("workflow: release tag derived from versionName, not hardcoded",
+      "grep -m1 'versionName'" in workflow and 'TAG="v$VERSION"' in workflow
+      and "v0.5.0" not in workflow and "v0.6.0" not in workflow)
+check("join: README joining section + honest limits",
+      "## Clip joining" in (ROOT / "README.md").read_text()
+      and "Movies/FlowMobile" in (ROOT / "README.md").read_text())
+check("join: preview shows Join studio",
+      "Join into film" in preview.read_text()
+      and "Save to gallery" in preview.read_text())
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
