@@ -1,5 +1,15 @@
-# FlowMobile (working title) — v0.6.3
+# FlowMobile (working title) — v0.6.4
 
+v0.6.4 = settings-sheet x1/aspect fix from Sheroz's real v0.6.3 test:
+Flow's aspect/count segment labels are custom-drawn and not exposed
+to accessibility (sheet showed only "nano banana 3 x1 | generating
+will use | 0 ai credits | nano banana 3"), so x1 proof is the
+combined-label token, aspect is tapped geometrically (image sheet
+5 cells [16:9,4:3,1:1,3:4,9:16], video sheet 2 cells [16:9,9:16],
+derived from header+model anchors, unsafe geometry stops visibly),
+x2/x3/x4 is corrected via the leftmost count cell, and the header
+gate (image 0/cap, video exactly 10) is re-read after taps. Hero
+credits chip no longer wraps.
 v0.6.3 = detailed character card in EVERY scene (Flow does not
 understand "same character": full age/face/hair/outfit/shoes/mark/voice
 card + supporting card + detailed place repeated verbatim in every

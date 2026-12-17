@@ -203,6 +203,9 @@ object Design {
             setTextColor(color)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             gravity = Gravity.CENTER
+            // v0.6.4: hero "50 credits" chip wrapped "credit s";
+            // pills never wrap — the row scrolls instead.
+            setSingleLine(true)
             background = pillBg(ctx, softFill)
             val px = dp(ctx, SP_M)
             setPadding(px, dp(ctx, SP_XS), px, dp(ctx, SP_XS))

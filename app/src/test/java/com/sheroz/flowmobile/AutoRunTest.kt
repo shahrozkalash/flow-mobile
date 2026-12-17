@@ -2,6 +2,7 @@ package com.sheroz.flowmobile
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -66,5 +67,58 @@ class AutoRunTest {
         assertTrue(AutoRun.sheetDiagnostics(split)
             .contains("Sheet labels seen:"))
         assertTrue(AutoRun.sheetDiagnostics(split).contains("nano banana"))
+    }
+
+    @Test fun combinedLabelCountProof() {
+        // Sheroz real sheet labels: segments unexposed, combined
+        // label is the only count evidence.
+        val sheet = listOf("nano banana 3 x1", "generating will use",
+            "0 ai credits", "nano banana 3")
+        assertEquals(1, AutoRun.combinedCountProof(sheet))
+        assertEquals(4, AutoRun.combinedCountProof(
+            listOf("Veo 3.1 - Lite x4", "Generating will use 40 AI credits")))
+        assertEquals(1, AutoRun.combinedCountProof(
+            listOf("veo 3.1 lite · x1 · 9:16")))
+        // Standalone option labels prove nothing about selection.
+        assertNull(AutoRun.combinedCountProof(listOf("x1", "x2", "x3", "x4")))
+        // Conflicting combined tokens = no proof.
+        assertNull(AutoRun.combinedCountProof(
+            listOf("nano banana 3 x1", "nano banana 3 x4")))
+        assertNull(AutoRun.combinedCountProof(listOf("nano banana 3")))
+    }
+
+    @Test fun sheetGeometryImageFiveCellsVideoTwoCells() {
+        // 1080x2400, header centre 1400, model centre 1900.
+        val img916 = AutoRun.sheetSegmentPoint(1080, 2400,
+            1380, 1420, 1880, 1920, 5, 4, AutoRun.SHEET_ROW_ASPECT)!!
+        // 9:16 is rightmost of 5: x ~ 4% + 92%*0.9 = 86.8% width.
+        assertTrue(img916.x in 900..975)
+        assertEquals(1400 + 500 / 3, img916.y)
+        val img169 = AutoRun.sheetSegmentPoint(1080, 2400,
+            1380, 1420, 1880, 1920, 5, 0, AutoRun.SHEET_ROW_ASPECT)!!
+        assertTrue(img169.x in 100..180)
+        val vid916 = AutoRun.sheetSegmentPoint(1080, 2400,
+            1380, 1420, 1880, 1920, 2, 1, AutoRun.SHEET_ROW_ASPECT)!!
+        assertTrue(vid916.x in 760..860)
+        val countX1 = AutoRun.sheetSegmentPoint(1080, 2400,
+            1380, 1420, 1880, 1920, 4, 0, AutoRun.SHEET_ROW_COUNT)!!
+        assertTrue(countX1.x in 140..220)
+        assertEquals(1400 + 1000 / 3, countX1.y)
+        assertTrue(countX1.diag.contains("cell 1/4"))
+    }
+
+    @Test fun sheetGeometryUnsafeRefuses() {
+        // Model above header (composer label mistaken for sheet row).
+        assertNull(AutoRun.sheetSegmentPoint(1080, 2400,
+            1380, 1420, 900, 940, 5, 4, AutoRun.SHEET_ROW_ASPECT))
+        // Gap too small / header too high / bad cell index.
+        assertNull(AutoRun.sheetSegmentPoint(1080, 2400,
+            1380, 1420, 1450, 1490, 5, 4, AutoRun.SHEET_ROW_ASPECT))
+        assertNull(AutoRun.sheetSegmentPoint(1080, 2400,
+            300, 340, 1880, 1920, 5, 4, AutoRun.SHEET_ROW_ASPECT))
+        assertNull(AutoRun.sheetSegmentPoint(1080, 2400,
+            1380, 1420, 1880, 1920, 5, 5, AutoRun.SHEET_ROW_ASPECT))
+        assertNull(AutoRun.sheetSegmentPoint(1080, 2400,
+            1380, 1420, 1880, 1920, 1, 0, AutoRun.SHEET_ROW_COUNT))
     }
 }

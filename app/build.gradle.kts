@@ -9,8 +9,8 @@ android {
         applicationId = "com.sheroz.flowmobile"
         minSdk = 26
         targetSdk = 34
-        versionCode = 14
-        versionName = "0.6.3"
+        versionCode = 15
+        versionName = "0.6.4"
     }
     buildTypes {
         release { isMinifyEnabled = false }

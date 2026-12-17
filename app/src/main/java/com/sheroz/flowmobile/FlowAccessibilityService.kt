@@ -608,7 +608,7 @@ class FlowAccessibilityService : AccessibilityService() {
         // x2/x3/x4): fix it in the settings sheet before anything else.
         // Omni's row is never tapped; Veo 3.1 - Lite x1 is enforced there.
         val omniPresent = labels.any { AutoRun.isOmniModelLabel(it) }
-        val badOutputCount = AutoRun.outputCountTokens(labels).any { it in 2..4 }
+        val badOutputCount = AutoRun.combinedCountTokens(labels).any { it in 2..4 }
         if (omniPresent || badOutputCount) {
             enterSettingsVerification(q, shot, now, sheetAlreadyOpen = false)
             return
@@ -667,7 +667,7 @@ class FlowAccessibilityService : AccessibilityService() {
         // Settings verification before the first submit of a run, and
         // again whenever the composer summary is not Veo + x1.
         val veoPresent = labels.any { AutoRun.isVeoModelLabel(it) }
-        val x1Present = 1 in AutoRun.outputCountTokens(labels)
+        val x1Present = AutoRun.combinedCountProof(labels) == 1
         if (!q.settingsVerified || !veoPresent || !x1Present) {
             enterSettingsVerification(q, shot, now, sheetAlreadyOpen = false)
             return
@@ -894,8 +894,108 @@ class FlowAccessibilityService : AccessibilityService() {
                 "Select Nano Banana by hand, then re-arm.")
             return
         }
-        // Nano Banana text + header credits is the proof; header 0
-        // (free image) passes even if image credits were not confirmed.
+        // Settle after a geometric/label segment tap before
+        // re-reading token+header proof.
+        if (shot.imageSettingsLastTapAt != 0L &&
+            now - shot.imageSettingsLastTapAt < AutoRun.SETTINGS_SETTLE_MS) {
+            q.lastAction = "Image settings updated after a tap; waiting a " +
+                "moment, then re-reading count token + credit header."
+            AutoRun.save(this, q)
+            return
+        }
+        // Output count proof (v0.6.4): segment labels are not
+        // exposed; the combined label "nano banana 3 x1" token is
+        // the proof. x2/x3/x4 (or no token) -> tap x1 cell once
+        // (label node if exposed, else geometric leftmost count
+        // cell), then require token x1 + header gate on re-read.
+        val countProof = AutoRun.combinedCountProof(labels)
+        if (countProof != 1) {
+            if (shot.imageSettingsCountTapped) {
+                stopSheet(q, labels, "Stopped: tapped x1 once in the image " +
+                    "settings sheet but the count proof is still " +
+                    "${countProof?.let { "x$it" } ?: "missing"} (header " +
+                    "$headerCredits AI credits), so shot ${shot.index} was " +
+                    "not submitted (multi-output multiplies credits). Set x1 by hand in Flow, then re-arm.")
+                return
+            }
+            shot.imageSettingsCountTapped = true
+            shot.imageSettingsLastTapAt = now
+            val x1Node = sheetSegmentCandidate(nodes, "x1")
+            q.lastAction = "Image settings: count proof " +
+                "${countProof?.let { "x$it" } ?: "missing"}; tapping x1 once " +
+                "(${if (x1Node != null) "label" else "geometric cell"}) for " +
+                "shot ${shot.index}, then re-reading token + header."
+            if (!AutoRun.save(this, q)) {
+                stopSheet(q, labels, "Stopped: could not save the x1 tap " +
+                    "guard, so auto mode will not tap. Free storage, re-arm.")
+                return
+            }
+            val outcome = if (x1Node != null) {
+                SheetTapOutcome(tapNode(x1Node, allowGesture = false),
+                    "x1 label node")
+            } else {
+                tapSheetCellGeometric(nodes, AutoRun.SHEET_COUNT_CELLS, 0,
+                    AutoRun.SHEET_ROW_COUNT)
+            }
+            if (!outcome.tapped) {
+                stopSheet(q, labels, "Stopped: the x1 tap in image settings " +
+                    "did not land safely, so shot ${shot.index} was not " +
+                    "submitted. Set x1 by hand, then re-arm.", outcome.diag)
+                return
+            }
+            q.diagLabels = outcome.diag
+            AutoRun.save(this, q)
+            handler.postDelayed({ tick() }, AutoRun.SETTINGS_SETTLE_MS)
+            return
+        }
+        // Plan aspect: image sheet row is 5 cells
+        // [16:9,4:3,1:1,3:4,9:16]; labels unexposed, so tap the
+        // desired cell geometrically once (idempotent), then
+        // re-read header before Back-close. Label node wins if
+        // Flow ever exposes it selected/tappable.
+        val aspectNode = sheetSegmentCandidate(nodes, q.aspect)
+        val aspectSelected = aspectNode != null && isSelectedDeep(aspectNode)
+        if (!aspectSelected && !shot.imageSettingsAspectTapped) {
+            val idx = AutoRun.IMAGE_SHEET_ASPECTS.indexOf(q.aspect)
+            if (idx < 0) {
+                stopSheet(q, labels, "Stopped: aspect ${q.aspect} is not an " +
+                    "image-sheet aspect. Set it by hand, then re-arm.")
+                return
+            }
+            shot.imageSettingsAspectTapped = true
+            shot.imageSettingsLastTapAt = now
+            q.lastAction = "Image settings: x1 proven by combined-label " +
+                "token; tapping aspect ${q.aspect} cell ${idx + 1}/5 once " +
+                "(${if (aspectNode != null) "label" else "geometric"}) for " +
+                "shot ${shot.index}, then re-reading the header."
+            if (!AutoRun.save(this, q)) {
+                stopSheet(q, labels, "Stopped: could not save the aspect " +
+                    "tap guard, so auto mode will not tap. Free storage, re-arm.")
+                return
+            }
+            val outcome = if (aspectNode != null) {
+                SheetTapOutcome(tapNode(aspectNode, allowGesture = false),
+                    "aspect label node")
+            } else {
+                tapSheetCellGeometric(nodes,
+                    AutoRun.IMAGE_SHEET_ASPECTS.size, idx,
+                    AutoRun.SHEET_ROW_ASPECT)
+            }
+            if (!outcome.tapped) {
+                stopSheet(q, labels, "Stopped: the aspect ${q.aspect} tap " +
+                    "in image settings did not land safely, so shot " +
+                    "${shot.index} was not submitted. Set aspect " +
+                    "${q.aspect} by hand, then re-arm.", outcome.diag)
+                return
+            }
+            q.diagLabels = outcome.diag
+            AutoRun.save(this, q)
+            handler.postDelayed({ tick() }, AutoRun.SETTINGS_SETTLE_MS)
+            return
+        }
+        // Header gate AFTER count+aspect taps (re-read this tick):
+        // Nano Banana + x1 token + header. Header 0 (free image)
+        // passes even if image credits were not confirmed.
         if (headerCredits > AutoRun.MAX_IMAGE_CREDITS_PER_SHOT ||
             q.imageCreditsSpent + headerCredits > AutoRun.MAX_IMAGE_CREDITS_PER_RUN) {
             q.diagLabels = diagnosticLabels(nodes)
@@ -916,55 +1016,9 @@ class FlowAccessibilityService : AccessibilityService() {
                 "confirmed, or turn Continuity mode off for video-only.")
             return
         }
-        // Output count: x2/x3/x4 options are always listed and
-        // selected state may not be exposed. Tap x1 once inside the
-        // sheet (safe, idempotent), then re-read the header. Header
-        // already read above is capped; after the tap it is re-read
-        // on the next tick before any submit.
-        val x1Node = sheetSegmentCandidate(nodes, "x1")
-        val x1Selected = x1Node != null && isSelectedDeep(x1Node)
-        if (!x1Selected && !shot.imageSettingsCountTapped) {
-            if (x1Node == null) {
-                stopSheet(q, labels, "Stopped: output x1 could not be found " +
-                    "inside the image settings sheet for shot ${shot.index}, so " +
-                    "nothing was submitted (multi-output multiplies credits). " +
-                    "Set x1 by hand in Flow, then re-arm.")
-                return
-            }
-            shot.imageSettingsCountTapped = true
-            q.lastAction = "Image settings: tapping x1 once inside the sheet " +
-                "for shot ${shot.index} (selected state may be hidden), then " +
-                "re-reading the credit header."
-            AutoRun.save(this, q)
-            if (!tapNode(x1Node, allowGesture = false)) {
-                stopSheet(q, labels, "Stopped: the x1 tap in image settings " +
-                    "did not land, so shot ${shot.index} was not submitted. " +
-                    "Set x1 by hand, then re-arm.")
-            }
-            return
-        }
-        // Plan aspect: tap desired segment once inside sheet bounds
-        // when selected state is unreadable (idempotent), then close.
-        val aspectNode = sheetSegmentCandidate(nodes, q.aspect)
-        val aspectSelected = aspectNode != null && isSelectedDeep(aspectNode)
-        if (!aspectSelected && !shot.imageSettingsAspectTapped) {
-            if (aspectNode == null) {
-                stopSheet(q, labels, "Stopped: aspect ${q.aspect} could not " +
-                    "be found inside the image settings sheet for shot " +
-                    "${shot.index}. Set it by hand, then re-arm.")
-                return
-            }
-            shot.imageSettingsAspectTapped = true
-            q.lastAction = "Image settings: tapping aspect ${q.aspect} once " +
-                "inside the sheet for shot ${shot.index}."
-            AutoRun.save(this, q)
-            if (!tapNode(aspectNode, allowGesture = false)) {
-                stopSheet(q, labels, "Stopped: the aspect tap in image " +
-                    "settings did not land, so shot ${shot.index} was not " +
-                    "submitted. Set aspect ${q.aspect} by hand.")
-            }
-            return
-        }
+        q.lastAction = "Image settings proof: Nano Banana, x1 by " +
+            "combined-label token, aspect ${q.aspect} cell tapped, header " +
+            "$headerCredits AI credits after taps. Closing sheet via Back."
         // Verified: close the sheet with system Back only (Flow
         // window). The composer top-left X closes the composer and
         // is never tapped. Sheet-gone branch verifies composer is
@@ -973,8 +1027,9 @@ class FlowAccessibilityService : AccessibilityService() {
         if (!shot.imageSettingsBackTapped) {
             shot.imageSettingsBackTapped = true
             shot.imageSettingsCloseTapped = true
-            q.lastAction = "Image cost read ($headerCredits AI credits); using " +
-                "Back once to close the settings sheet before filling shot " +
+            q.lastAction = "Image proof ok (x1 token, aspect ${q.aspect}, " +
+                "header $headerCredits AI credits after taps); using Back " +
+                "once to close the settings sheet before filling shot " +
                 "${shot.index}."
             AutoRun.save(this, q)
             if (!backInFlow()) {
@@ -1314,81 +1369,9 @@ class FlowAccessibilityService : AccessibilityService() {
                     return
                 }
 
-                // Aspect: tap desired segment once inside sheet
-                // bounds when selected state is unreadable
-                // (idempotent); duplicates must not dead-stop.
-                val aspectNode = sheetSegmentCandidate(nodes, q.aspect)
-                val aspectSelected = aspectNode != null && isSelectedDeep(aspectNode)
-                if (aspectSelected || q.settingsAspectTapped) {
-                    q.settingsAspectVerified = true
-                } else {
-                    if (aspectNode == null) {
-                        stopSheet(q, labels, "Stopped: aspect ${q.aspect} could " +
-                            "not be found inside the settings sheet, so shot " +
-                            "${shot.index} was not submitted. Set aspect " +
-                            "${q.aspect} by hand, then re-arm.")
-                        return
-                    }
-                    q.diagLabels = AutoRun.sheetDiagnostics(labels)
-                    settingsTap(q, aspectNode, "aspect ${q.aspect} inside the sheet") {
-                        q.settingsAspectTapped = true
-                    }
-                    return
-                }
-
-                // Header = 10 can only be Veo 3.1 - Lite at x1
-                // (Omni min 24, Veo x2 = 20, x4 = 40): model+count proven.
-                if (headerCredits == AutoRun.CREDITS_PER_SHOT && veoPresent && !omniPresent) {
-                    q.settingsStep = AutoRun.SETTINGS_STEP_CLOSE_SHEET
-                    q.lastAction = "Settings verified: header says 10 AI credits, Veo 3.1 - Lite, " +
-                        "x1, aspect ${q.aspect}. Closing the sheet before filling."
-                    AutoRun.save(this, q)
-                    handler.postDelayed({ tick() }, 800L)
-                    return
-                }
-                // Output count: tap x1 once inside the sheet when
-                // selected state is unreadable, then re-read header.
-                val x1Node = sheetSegmentCandidate(nodes, "x1")
-                val x1Selected = x1Node != null && isSelectedDeep(x1Node)
-                if (!x1Selected && !q.settingsCountTapped) {
-                    if (x1Node == null) {
-                        stopSheet(q, labels, "Stopped: output x1 could not be " +
-                            "found inside the settings sheet, so shot " +
-                            "${shot.index} was not submitted (x2/x3/x4 would " +
-                            "multiply credits). Set x1 by hand, then re-arm.")
-                        return
-                    }
-                    q.diagLabels = AutoRun.sheetDiagnostics(labels)
-                    settingsTap(q, x1Node, "output x1 inside the sheet") {
-                        q.settingsCountTapped = true
-                    }
-                    return
-                }
-
-                // Wrong model: Omni present. Select Veo; NEVER tap Omni.
+                // Wrong model first: Omni present (not model list,
+                // handled above). Open dropdown; NEVER tap Omni.
                 if (omniPresent) {
-                    if (modelListPresent) {
-                        if (q.settingsModelRowTapped) {
-                            stopRun("Stopped: tapped the Veo 3.1 - Lite row once but the settings " +
-                                "header still does not say 10 AI credits (header: " +
-                                "${headerCredits ?: "unreadable"}), so shot ${shot.index} was not " +
-                                "submitted. Select Veo 3.1 - Lite + x1 by hand, then re-arm.")
-                            return
-                        }
-                        val veoRow = findVeoModelRow(nodes)
-                        if (veoRow == null) {
-                            q.diagLabels = diagnosticLabels(nodes)
-                            AutoRun.save(this, q)
-                            stopRun("Stopped: the Veo 3.1 - Lite row in the model list could not " +
-                                "be found uniquely (Omni 1.2 Flash is never tapped), so shot " +
-                                "${shot.index} was not submitted. Select Veo 3.1 - Lite by hand, then re-arm.")
-                            return
-                        }
-                        settingsTap(q, veoRow, "the Veo 3.1 - Lite model row (never Omni)") {
-                            q.settingsModelRowTapped = true
-                        }
-                        return
-                    }
                     if (q.settingsModelDropdownTapped) {
                         q.lastAction = "Tapped the model dropdown once; waiting for the model list."
                         AutoRun.save(this, q)
@@ -1409,12 +1392,124 @@ class FlowAccessibilityService : AccessibilityService() {
                     return
                 }
 
-                // Header gate: anything but exactly 10 (or unreadable)
-                // with no corrective tap left = stop, submit nothing.
+                // Output count proof (v0.6.4): segment labels are
+                // not exposed; combined label token ("veo 3.1 lite
+                // x1") is proof. x2/x3/x4 or missing -> tap x1 cell
+                // once (label if exposed, else geometric leftmost
+                // count cell), then require token x1 + header 10.
+                val countProof = AutoRun.combinedCountProof(labels)
+                if (countProof != 1) {
+                    if (q.settingsCountTapped) {
+                        stopSheet(q, labels, "Stopped: tapped x1 once in the " +
+                            "settings sheet but count proof is still " +
+                            "${countProof?.let { "x$it" } ?: "missing"} " +
+                            "(header ${headerCredits ?: "unreadable"} AI " +
+                            "credits), so shot ${shot.index} was not " +
+                            "submitted. Set x1 by hand, then re-arm.")
+                        return
+                    }
+                    q.settingsCountTapped = true
+                    q.settingsLastTapAt = now
+                    val x1Node = sheetSegmentCandidate(nodes, "x1")
+                    q.lastAction = "Settings check: count proof " +
+                        "${countProof?.let { "x$it" } ?: "missing"}; tapping " +
+                        "x1 once (${if (x1Node != null) "label" else "geometric cell"}), " +
+                        "then re-reading token + header."
+                    if (!AutoRun.save(this, q)) {
+                        stopSheet(q, labels, "Stopped: could not save the " +
+                            "x1 tap guard, so auto mode will not tap. " +
+                            "Free storage, re-arm.")
+                        return
+                    }
+                    val outcome = if (x1Node != null) {
+                        SheetTapOutcome(tapNode(x1Node, allowGesture = false),
+                            "x1 label node")
+                    } else {
+                        tapSheetCellGeometric(nodes,
+                            AutoRun.SHEET_COUNT_CELLS, 0,
+                            AutoRun.SHEET_ROW_COUNT)
+                    }
+                    if (!outcome.tapped) {
+                        stopSheet(q, labels, "Stopped: the x1 tap in the " +
+                            "settings sheet did not land safely, so shot " +
+                            "${shot.index} was not submitted. Set x1 by " +
+                            "hand, then re-arm.", outcome.diag)
+                        return
+                    }
+                    q.diagLabels = outcome.diag
+                    AutoRun.save(this, q)
+                    handler.postDelayed({ tick() }, AutoRun.SETTINGS_SETTLE_MS)
+                    return
+                }
+
+                // Aspect: video sheet row is 2 cells [16:9,9:16];
+                // labels unexposed, tap desired cell geometrically
+                // once (idempotent), then re-read header. Label
+                // node wins if Flow ever exposes it.
+                val aspectNode = sheetSegmentCandidate(nodes, q.aspect)
+                val aspectSelected = aspectNode != null && isSelectedDeep(aspectNode)
+                if (aspectSelected || q.settingsAspectTapped) {
+                    q.settingsAspectVerified = true
+                } else {
+                    val idx = AutoRun.VIDEO_SHEET_ASPECTS.indexOf(q.aspect)
+                    if (idx < 0) {
+                        stopSheet(q, labels, "Stopped: aspect ${q.aspect} " +
+                            "is not a video-sheet aspect. Set it by hand, " +
+                            "then re-arm.")
+                        return
+                    }
+                    q.settingsAspectTapped = true
+                    q.settingsLastTapAt = now
+                    q.lastAction = "Settings check: x1 proven by combined-" +
+                        "label token; tapping aspect ${q.aspect} cell " +
+                        "${idx + 1}/2 once " +
+                        "(${if (aspectNode != null) "label" else "geometric"}), " +
+                        "then re-reading the header."
+                    if (!AutoRun.save(this, q)) {
+                        stopSheet(q, labels, "Stopped: could not save the " +
+                            "aspect tap guard, so auto mode will not tap. " +
+                            "Free storage, re-arm.")
+                        return
+                    }
+                    val outcome = if (aspectNode != null) {
+                        SheetTapOutcome(tapNode(aspectNode, allowGesture = false),
+                            "aspect label node")
+                    } else {
+                        tapSheetCellGeometric(nodes,
+                            AutoRun.VIDEO_SHEET_ASPECTS.size, idx,
+                            AutoRun.SHEET_ROW_ASPECT)
+                    }
+                    if (!outcome.tapped) {
+                        stopSheet(q, labels, "Stopped: the aspect " +
+                            "${q.aspect} tap in the settings sheet did not " +
+                            "land safely, so shot ${shot.index} was not " +
+                            "submitted. Set aspect ${q.aspect} by hand, " +
+                            "then re-arm.", outcome.diag)
+                        return
+                    }
+                    q.diagLabels = outcome.diag
+                    AutoRun.save(this, q)
+                    handler.postDelayed({ tick() }, AutoRun.SETTINGS_SETTLE_MS)
+                    return
+                }
+
+                // Header gate AFTER count+aspect taps (re-read this
+                // tick): exactly 10 + Veo + x1 token = proven.
+                if (headerCredits == AutoRun.CREDITS_PER_SHOT && veoPresent) {
+                    q.settingsStep = AutoRun.SETTINGS_STEP_CLOSE_SHEET
+                    q.lastAction = "Settings proof: Veo 3.1 - Lite, x1 by " +
+                        "combined-label token, aspect ${q.aspect} cell " +
+                        "tapped, header 10 AI credits after taps. " +
+                        "Closing the sheet before filling."
+                    AutoRun.save(this, q)
+                    handler.postDelayed({ tick() }, 800L)
+                    return
+                }
                 stopSheet(q, labels, "Stopped: settings header does not say 10 AI credits " +
-                    "(header: ${headerCredits ?: "unreadable"}; Veo present: $veoPresent), " +
-                    "so shot ${shot.index} was not submitted. Check Veo 3.1 - Lite + x1 + " +
-                    "aspect ${q.aspect} in Flow's settings sheet by hand, then re-arm.")
+                    "(header: ${headerCredits ?: "unreadable"}; Veo present: $veoPresent; " +
+                    "x1 token proven), so shot ${shot.index} was not submitted. Check " +
+                    "Veo 3.1 - Lite + x1 + aspect ${q.aspect} in Flow's settings " +
+                    "sheet by hand, then re-arm.")
             }
             AutoRun.SETTINGS_STEP_CLOSE_SHEET -> {
                 if (!sheetPresent) {
@@ -1461,6 +1556,85 @@ class FlowAccessibilityService : AccessibilityService() {
                     "${shot.index} was not filled or submitted. Close it by hand, then re-arm.")
             }
             else -> stopRun("Stopped: unknown settings step '${q.settingsStep}'. Auto-run disarmed.")
+        }
+    }
+
+    /**
+     * v0.6.4 geometric sheet segment tap. Segment labels are
+     * custom-drawn (not in the accessibility tree — Sheroz's sheet
+     * exposed only "nano banana 3 x1 | generating will use | 0 ai
+     * credits | nano banana 3"), so derive the cell centre from the
+     * exposed header + model-row anchors. Caller must persist its
+     * one-tap flag BEFORE calling. Returns diagnostic text; tapped
+     * false = geometry unsafe or gesture refused, caller stops
+     * visibly with labels+bounds, never guesses outside the sheet.
+     */
+    private data class SheetTapOutcome(val tapped: Boolean, val diag: String)
+
+    private fun tapSheetCellGeometric(
+        nodes: List<AccessibilityNodeInfo>, cells: Int, index: Int, row: Int
+    ): SheetTapOutcome {
+        // Header anchor: union of header-part nodes ("generating
+        // will use" / "0" / "ai credits" may be split nodes).
+        var header: Rect? = null
+        for (n in nodes) {
+            if (!n.isVisibleToUser || n.isEditable) continue
+            val l = AutoRun.normalizeLabel(nodeLabel(n))
+            if ("generating will use" in l || "ai credits" in l) {
+                val b = boundsOf(n)
+                if (b.isEmpty) continue
+                header = if (header == null) Rect(b) else Rect(header).apply { union(b) }
+            }
+        }
+        val h = header ?: return SheetTapOutcome(false,
+            "sheet geometry unsafe: header anchor not found.")
+        // Model-row anchor: lowest model label BELOW the header
+        // (the sheet's model row, not the composer combined label
+        // above the sheet).
+        var model: Rect? = null
+        for (n in nodes) {
+            if (!n.isVisibleToUser || n.isEditable) continue
+            val label = nodeLabel(n)
+            if (!AutoRun.isImageModelLabel(label) &&
+                !AutoRun.isVeoModelLabel(label) &&
+                !AutoRun.isOmniModelLabel(label)) continue
+            val b = boundsOf(n)
+            if (b.isEmpty || b.centerY() <= h.bottom) continue
+            if (model == null || b.centerY() > model!!.centerY()) model = Rect(b)
+        }
+        val m = model ?: return SheetTapOutcome(false,
+            "sheet geometry unsafe: no model row below header " +
+                "(${h.centerY() * 100 / screenHeight()}%).")
+        val point = AutoRun.sheetSegmentPoint(
+            screenWidth(), screenHeight(),
+            h.top, h.bottom, m.top, m.bottom, cells, index, row)
+            ?: return SheetTapOutcome(false,
+                "sheet geometry unsafe: header ${h.centerY() * 100 / screenHeight()}%," +
+                    " model ${m.centerY() * 100 / screenHeight()}% of screen height.")
+        if (!tapPointInFlow(point.x, point.y)) {
+            return SheetTapOutcome(false,
+                "sheet segment gesture refused (${point.diag}).")
+        }
+        return SheetTapOutcome(true, point.diag)
+    }
+
+    /** Single gesture tap at a point, Flow foreground only. */
+    private fun tapPointInFlow(x: Int, y: Int): Boolean {
+        if (rootInActiveWindow?.packageName?.toString() != AutoRun.FLOW_PACKAGE) {
+            return false
+        }
+        if (x <= 0 || y <= 0 || x >= screenWidth() || y >= screenHeight()) return false
+        return try {
+            val path = Path().apply {
+                moveTo(x.toFloat(), y.toFloat())
+                lineTo(x + 1f, y + 1f)
+            }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0L, 80L))
+                .build()
+            dispatchGesture(gesture, null, null)
+        } catch (e: Exception) {
+            false
         }
     }
 
@@ -1611,7 +1785,7 @@ class FlowAccessibilityService : AccessibilityService() {
         // combined "Veo · x4" summary evaded exact-label checks, and
         // the image branch had no recheck at all).
         val omniNow = labels.any { AutoRun.isOmniModelLabel(it) }
-        val badCountNow = AutoRun.outputCountTokens(labels).any { it in 2..4 }
+        val badCountNow = AutoRun.combinedCountTokens(labels).any { it in 2..4 }
         val aspectNow = AutoRun.aspectTokens(labels)
         if (aspectNow.isNotEmpty() && q.aspect !in aspectNow) {
             stopRun("Stopped: aspect on screen (${aspectNow.joinToString()}) no longer " +
@@ -1634,7 +1808,7 @@ class FlowAccessibilityService : AccessibilityService() {
         }
         if (shot.stage != AutoRun.STAGE_IMAGE_PENDING) {
             if (omniNow || badCountNow || !q.settingsVerified ||
-                1 !in AutoRun.outputCountTokens(labels) ||
+                AutoRun.combinedCountProof(labels) != 1 ||
                 labels.none { AutoRun.isVeoModelLabel(it) }) {
                 q.diagLabels = diagnosticLabels(nodes)
                 AutoRun.save(this, q)
@@ -1936,8 +2110,9 @@ class FlowAccessibilityService : AccessibilityService() {
 
     /** Sheet stop: Live Status records exact reason + sheet labels. */
     private fun stopSheet(q: AutoRun.Queue, labels: List<String>,
-                          reason: String) {
-        q.diagLabels = AutoRun.sheetDiagnostics(labels)
+                          reason: String, extraDiag: String = "") {
+        q.diagLabels = AutoRun.sheetDiagnostics(labels) +
+            if (extraDiag.isNotBlank()) " $extraDiag" else ""
         AutoRun.save(this, q)
         stopRun(reason + " " + q.diagLabels)
     }

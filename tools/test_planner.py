@@ -92,9 +92,9 @@ check("config flagReportViewIds", "flagReportViewIds" in config)
 check("config flagRetrieveInteractiveWindows (keyboard-open layout)",
       "flagRetrieveInteractiveWindows" in config)
 check("service finds Flow window under keyboard", "flowRoot()" in svc and "windows.firstNotNullOfOrNull" in svc)
-check("version 0.6.3 / versionCode 14",
-      'versionName = "0.6.3"' in (ROOT / "app/build.gradle.kts").read_text()
-      and "versionCode = 14" in (ROOT / "app/build.gradle.kts").read_text())
+check("version 0.6.4 / versionCode 15",
+      'versionName = "0.6.4"' in (ROOT / "app/build.gradle.kts").read_text()
+      and "versionCode = 15" in (ROOT / "app/build.gradle.kts").read_text())
 check("service guarded by BIND_ACCESSIBILITY_SERVICE",
       'android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"' in manifest)
 check("only launcher + accessibility service exported, no receiver",
@@ -144,7 +144,7 @@ check("human pacing 25-70s between shots",
       "PACING_MIN_MS = 25_000L" in auto and "PACING_MAX_MS = 70_000L" in auto)
 check("result wait timeout 5 min", "RESULT_WAIT_TIMEOUT_MS = 300_000L" in auto)
 check("gesture fallback only after click action fails",
-      svc.index("ACTION_CLICK") < svc.index("dispatchGesture"))
+      svc.index("ACTION_CLICK") < svc.index("dispatchGesture", svc.index("private fun tapNode")))
 check("clipboard paste fallback guarded editable non-password",
       "ACTION_PASTE" in svc and "if (target.isPassword || !target.isEditable) return false" in svc)
 check("heartbeat alive check, not just toggle",
@@ -308,7 +308,7 @@ check("Omni alone never confirms video mode",
       and "labels.any { AutoRun.isVeoModelLabel(it) }" in svc)
 check("x1 enforced, x2/x3/x4 multiply warning",
       "isOutputCountLabel" in auto and 'sheetSegmentCandidate(nodes, "x1")' in svc
-      and "output x1" in svc and "multiply credits" in svc)
+      and "combinedCountProof" in svc and "multiplies credits" in svc)
 check("aspect select: plan aspect flows arm->queue->sheet",
       "aspect: String = \"9:16\"" in auto and "project?.aspect ?: aspect" in main
       and "isAspectLabel" in auto and "aspect ${q.aspect}" in svc
@@ -510,8 +510,8 @@ check("sustained-gone completion for image/download branches",
 check("collect depth-capped, tick catches Throwable",
       "collectDepth" in svc and "catch (e: Throwable)" in svc)
 check("image sheet count fall-through closed",
-      "output x1 could not be found" in svc
-      and "tapping x1 once inside the sheet" in svc)
+      "tapped x1 once in the image" in svc
+      and "count proof" in svc and "combinedCountProof" in svc)
 
 # --- v0.4.0 slot-engine measured gates (deep-audit C5/M12 fix) ---
 # Topic-match definition: the four slot keywords (hero noun, goal verb,
@@ -996,6 +996,38 @@ check("v063: sheet stop records reason + sheet labels in Live Status",
 check("v063: Omni in image sheet stops, Nano+header proof",
       "Omni is showing in the Image-mode" in svc)
 
+# --- v0.6.4 sheet x1/aspect: combined token + geometric cells ---
+_design = (ROOT / "app/src/main/java/com/sheroz/flowmobile/Design.kt").read_text()
+check("v064: combined-label count token proof (nano/veo x1, x4 bad)",
+      "combinedCountTokens" in auto and "combinedCountProof" in auto
+      and "nano banana 3 x1" in auto
+      and "AutoRun.combinedCountProof(labels) == 1" in svc
+      and "AutoRun.combinedCountProof(labels) != 1" in svc)
+check("v064: standalone segment labels are not count proof",
+      "standalone x1..x4 option labels" in auto)
+check("v064: image aspect 5 cells, video aspect 2 cells, count 4",
+      'IMAGE_SHEET_ASPECTS = listOf("16:9", "4:3", "1:1", "3:4", "9:16")' in auto
+      and 'VIDEO_SHEET_ASPECTS = listOf("16:9", "9:16")' in auto
+      and "SHEET_COUNT_CELLS = 4" in auto)
+check("v064: geometric cell tap from header+model anchors",
+      "sheetSegmentPoint" in auto and "tapSheetCellGeometric" in svc
+      and "tapPointInFlow" in svc and "SHEET_ROW_ASPECT" in svc
+      and "SHEET_ROW_COUNT" in svc)
+check("v064: geometry unsafe stops with labels+bounds diag",
+      "sheet geometry unsafe" in svc and "extraDiag" in svc
+      and "never guesses outside the sheet" in svc)
+check("v064: count correction then token+header re-read gate",
+      "tapped x1 once in the image" in svc
+      and "tapped x1 once in the " in svc
+      and "Header gate AFTER count+aspect taps" in svc)
+check("v064: proof source recorded in Live Status",
+      "x1 proven by combined-label " in svc
+      and "combined-label token, aspect" in svc
+      and "header $headerCredits AI credits after taps" in svc)
+check("v064: hero credits chip nowrap + scrolling meta row",
+      "setSingleLine(true)" in _design
+      and "HorizontalScrollView" in main
+      and "credit s" in _design)
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

@@ -27,6 +27,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.HorizontalScrollView
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Switch
@@ -580,7 +581,13 @@ class MainActivity : Activity() {
                     .leftMargin = Design.dp(this, Design.SP_S)
                 meta.addView(pill)
             }
-            hero.addView(meta)
+            // Meta chips nowrap (single-line pills); row scrolls
+            // sideways instead of squeezing "50 credits".
+            hero.addView(HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                layoutParams = Design.matchWrap()
+                addView(meta)
+            })
         }
         heroBox.addView(hero)
     }
