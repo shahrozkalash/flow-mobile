@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlowMobile v0.5.0 — design preview</title>
+<style>
+  /* Mirrors Design.kt tokens exactly: bg #0B0D10, surface #15181D,
+     raised #1D2129, stroke #2A2F3A, silver #E8EBF0, dim #9AA3B2,
+     faint #646E7E, accent #2E7CF6, accentSoft #16345E,
+     amber #F5B544, red #E5484D, green #3FB68B. Radius card 16,
+     hero 20, input 12, button 14, pill 999. Spacing 4/8/12/16/24. */
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background:#05070a; color:#E8EBF0; font-family: system-ui, Roboto, sans-serif; padding:32px 16px 48px; }
+  h1 { font-size:26px; text-align:center; }
+  .sub { color:#9AA3B2; text-align:center; margin:8px auto 28px; max-width:720px; font-size:14px; line-height:1.5; }
+  .phones { display:flex; flex-wrap:wrap; gap:28px; justify-content:center; }
+  .wrap { width:360px; }
+  .wrap h2 { font-size:13px; letter-spacing:.12em; color:#646E7E; text-align:center; margin-bottom:10px; text-transform:uppercase; }
+  .phone { width:360px; height:740px; background:#0B0D10; border:1px solid #2A2F3A; border-radius:36px; overflow:hidden; display:flex; flex-direction:column; box-shadow:0 24px 60px rgba(0,0,0,.6); }
+  .screen { flex:1; overflow:hidden; padding:16px 16px 24px; }
+  .nav { display:flex; background:#15181D; padding:8px 8px 12px; gap:2px; }
+  .nav div { flex:1; text-align:center; font-size:11px; font-weight:700; color:#9AA3B2; padding:8px 0 6px; border-radius:999px; }
+  .nav div .ic { font-size:19px; display:block; line-height:1.15; }
+  .nav div.on { background:#16345E; color:#E8EBF0; }
+  .nav div.on .ic { color:#2E7CF6; }
+  .card { background:#15181D; border:1px solid #2A2F3A; border-radius:16px; padding:16px; }
+  .hero { background:#1D2129; border-radius:20px; }
+  .cap { font-size:12px; font-weight:700; letter-spacing:.08em; color:#646E7E; text-transform:uppercase; }
+  .cap.blue { color:#2E7CF6; } .cap.amber { color:#F5B544; }
+  .display { font-size:28px; font-weight:800; line-height:1.12; margin-top:8px; }
+  .title { font-size:20px; font-weight:800; }
+  .headline { font-size:17px; font-weight:700; }
+  .body { font-size:15px; color:#9AA3B2; line-height:1.35; }
+  .small { font-size:13px; color:#646E7E; line-height:1.4; }
+  .btn { display:block; width:100%; text-align:center; font-weight:700; font-size:16px; border-radius:14px; padding:16px; }
+  .primary { background:#2E7CF6; color:#fff; }
+  .secondary { background:#15181D; border:1px solid #2A2F3A; color:#E8EBF0; padding:13px; font-size:15px; }
+  .danger { background:#E5484D; color:#fff; }
+  .input { background:#1D2129; border:1px solid #2A2F3A; border-radius:12px; padding:12px; font-size:15px; color:#E8EBF0; min-height:52px; }
+  .input .ph { color:#646E7E; }
+  .pill { display:inline-block; font-size:12px; font-weight:700; border-radius:999px; padding:4px 12px; background:#1D2129; color:#E8EBF0; margin-right:6px; }
+  .pill.blue { background:#16345E; color:#7db1fa; } .pill.green { background:#10302A; color:#3FB68B; }
+  .pill.amber { background:#3A2C10; color:#F5B544; } .pill.red { background:#3A1416; color:#E5484D; }
+  .chip { display:inline-block; border:1px solid #2A2F3A; background:#1D2129; border-radius:999px; padding:13px 16px; font-size:13px; font-weight:700; margin:0 6px 8px 0; }
+  .seg { display:flex; background:#1D2129; border:1px solid #2A2F3A; border-radius:12px; padding:4px; }
+  .seg div { flex:1; text-align:center; font-weight:700; font-size:14px; padding:12px; border-radius:999px; color:#E8EBF0; }
+  .seg div.on { background:#2E7CF6; color:#fff; }
+  .meter { display:flex; gap:8px; margin:12px 0 8px; }
+  .meter i { flex:1; height:10px; border-radius:999px; background:#F5B544; }
+  .meter i.done { background:#3FB68B; }
+  .kv { display:flex; gap:8px; margin-top:12px; font-size:14px; line-height:1.4; }
+  .kv b { width:92px; flex:none; font-size:11px; letter-spacing:.08em; color:#646E7E; text-transform:uppercase; padding-top:2px; }
+  .script { font-family: Georgia, serif; font-size:15px; line-height:1.45; color:#E8EBF0; }
+  .script .dlg { color:#2E7CF6; font-weight:700; }
+  .strip { display:flex; gap:8px; }
+  .frame { flex:1; background:#1D2129; border:1px solid #9AA3B2; border-radius:12px; text-align:center; padding:10px 2px; }
+  .frame b { font-size:18px; display:block; } .frame span { font-size:10px; font-weight:700; color:#9AA3B2; }
+  .frame.done { border-color:#3FB68B; } .frame.copy { border-color:#2E7CF6; }
+  .row { display:flex; align-items:center; gap:12px; }
+  .grow { flex:1; }
+  .toggle { width:48px; height:28px; border-radius:999px; background:#2E7CF6; position:relative; flex:none; }
+  .toggle::after { content:""; position:absolute; right:3px; top:3px; width:22px; height:22px; border-radius:50%; background:#fff; }
+  .toggle.off { background:#2A2F3A; } .toggle.off::after { right:auto; left:3px; background:#9AA3B2; }
+  .check { display:flex; gap:10px; align-items:center; min-height:48px; font-size:14px; }
+  .check .m { width:32px; text-align:center; font-size:18px; font-weight:800; }
+  .ok { color:#3FB68B; } .bad { color:#E5484D; } .warn { color:#F5B544; }
+  .warncard { background:#3A2C10; border:1px solid #F5B544; }
+  .banner { background:#3A1416; border-bottom:1px solid #E5484D; padding:8px 12px; display:flex; align-items:center; gap:12px; font-size:13px; font-weight:700; }
+  .banner .stop { background:#E5484D; color:#fff; border-radius:14px; padding:13px 16px; font-size:15px; }
+  .sp8{height:8px}.sp12{height:12px}.sp16{height:16px}.sp24{height:24px}
+  .wordmark { font-size:22px; font-weight:800; } .wordmark span { color:#2E7CF6; }
+  .studio { font-size:11px; letter-spacing:.14em; color:#646E7E; font-weight:700; }
+</style>
+</head>
+<body>
+<h1>FlowMobile v0.5.0 — design preview</h1>
+<p class="sub">Five screens, one film-studio identity: dark charcoal, silver, electric blue accent only,
+amber for credits, red only for STOP. This preview mirrors the implemented design tokens and layout
+(Design.kt / DESIGN.md) with the monkey-market sample film — judge the design here before the APK.</p>
+
+<div class="phones">
+
+<!-- HOME -->
+<div class="wrap"><h2>1 · Home</h2><div class="phone">
+  <div class="screen">
+    <div class="row"><span style="font-size:26px;color:#2E7CF6">▦</span><span class="wordmark">FlowMobile</span><span class="studio">FILM STUDIO</span></div>
+    <div class="sp16"></div>
+    <div class="card hero">
+      <div class="cap blue">Now in production</div>
+      <div class="display">One morning at the market</div>
+      <div class="sp8"></div>
+      <p class="body">Pip the monkey sets out to get away with the phone without being caught.</p>
+      <div class="sp12"></div>
+      <span class="pill">● animal</span><span class="pill">● 9:16</span><span class="pill">● 40s</span><span class="pill">● 50 credits</span>
+    </div>
+    <div class="sp12"></div>
+    <div class="card">
+      <div class="row"><span class="cap amber grow">Today's free credits</span><b style="color:#F5B544;font-size:20px">50</b></div>
+      <div class="meter"><i class="done"></i><i></i><i></i><i></i><i></i></div>
+      <p class="small">5 clips × 10 credits = 50 — one full film fits the free day.</p>
+    </div>
+    <div class="sp24"></div>
+    <div class="cap">New film</div><div class="sp8"></div>
+    <div class="card">
+      <div class="cap">Movie topic</div><div class="sp8"></div>
+      <div class="input">a monkey who steals a phone in a busy market</div>
+      <div class="sp12"></div>
+      <div class="cap">Character lock — same in every shot</div><div class="sp8"></div>
+      <div class="input"><span class="ph">e.g. 12-year-old boy, red jacket…</span></div>
+      <div class="sp12"></div>
+      <div class="cap">Aspect</div><div class="sp8"></div>
+      <div class="seg"><div class="on">9:16&nbsp; Vertical</div><div>16:9&nbsp; Wide</div></div>
+    </div>
+    <div class="sp12"></div>
+    <span class="chip">Monkey steals a phone</span><span class="chip">Haunted haveli</span><span class="chip">Cricket final</span>
+    <div class="sp8"></div>
+    <a class="btn primary">Write my film</a>
+  </div>
+  <div class="nav"><div class="on"><span class="ic">⌂</span>Home</div><div><span class="ic">▤</span>Script</div><div><span class="ic">▦</span>Shots</div><div><span class="ic">ϟ</span>Auto</div><div><span class="ic">⊞</span>More</div></div>
+</div></div>
+
+<!-- SCRIPT -->
+<div class="wrap"><h2>2 · Script</h2><div class="phone">
+  <div class="screen">
+    <div class="title">Script</div><div class="sp8"></div>
+    <p class="body">Story bible first, then the full shooting script. Dialogue is highlighted.</p>
+    <div class="sp16"></div>
+    <div class="card hero">
+      <div class="cap blue">Story bible</div><div class="sp8"></div>
+      <div class="title">One morning at the market</div>
+      <div class="kv"><b>Protagonist</b><span>Pip, the monkey. Same face, same look every shot.</span></div>
+      <div class="kv"><b>Wants today</b><span>To get away with the phone without being caught.</span></div>
+      <div class="kv"><b>Place</b><span>A crowded market, crates stacked three high, tea stall at the corner.</span></div>
+      <div class="kv"><b>Prop</b><span>Cracked blue phone, cartoon sticker on the back.</span></div>
+      <div class="kv"><b>Credits</b><span style="color:#F5B544">50/50 today · 40s · animal · 9:16</span></div>
+    </div>
+    <div class="sp16"></div>
+    <div class="card">
+      <div class="cap blue">Full script</div><div class="sp12"></div>
+      <p class="script"><b>SHOT 1 — the crates, first light (8 seconds)</b><br>
+      0–2s: Pip sits on an orange crate, tail curled round his feet, watching a woman turn away to argue about change.<br>
+      5–8s: He grabs the phone, a ringtone bursts out, every head turns.<br>
+      <span class="dlg">“Hey. Hey! That's not— put that down!”</span></p>
+    </div>
+    <div class="sp16"></div>
+    <a class="btn primary">Another version</a><div class="sp8"></div>
+    <a class="btn secondary">Copy full script</a>
+  </div>
+  <div class="nav"><div><span class="ic">⌂</span>Home</div><div class="on"><span class="ic">▤</span>Script</div><div><span class="ic">▦</span>Shots</div><div><span class="ic">ϟ</span>Auto</div><div><span class="ic">⊞</span>More</div></div>
+</div></div>
+
+<!-- SHOTS -->
+<div class="wrap"><h2>3 · Shots</h2><div class="phone">
+  <div class="screen">
+    <div class="title">Shots</div><div class="sp8"></div>
+    <p class="body">Make each shot's first-frame image first, then animate that image.</p>
+    <div class="sp16"></div>
+    <div class="cap">Filmstrip — tap a frame</div><div class="sp8"></div>
+    <div class="strip">
+      <div class="frame done"><b>1</b><span>Hook</span></div>
+      <div class="frame copy"><b>2</b><span>Goal</span></div>
+      <div class="frame"><b>3</b><span>Obstacle</span></div>
+      <div class="frame"><b>4</b><span>Turning</span></div>
+      <div class="frame"><b>5</b><span>Ending</span></div>
+    </div>
+    <div class="sp16"></div>
+    <div class="card">
+      <div class="row"><b style="font-size:26px;color:#2E7CF6;width:36px">1</b>
+        <div class="grow"><div class="headline">The market — no way back</div>
+        <p class="small">Hook · 8s · 10 credits</p></div>
+        <span class="pill green">● generated</span></div>
+      <div class="kv"><b>Starts</b><span>Pip unnoticed on the crates, watching.</span></div>
+      <div class="kv"><b>Ends</b><span>Frozen mid-grab, phone ringing, every face turned.</span></div>
+      <div class="sp12"></div>
+      <p class="script"><span class="dlg">“Oi! I saw that. Everybody saw that, Pip.”</span></p>
+      <p class="small">A woman with a shopping bag — pointing, half laughing</p>
+      <div class="sp12"></div>
+      <a class="btn secondary">Hide prompts</a><div class="sp12"></div>
+      <p class="body" style="color:#E8EBF0">First-frame image prompt:</p><div class="sp8"></div>
+      <div class="input" style="font-size:13px">Character lock: Pip the monkey… first-frame still, market crates, morning light…</div>
+      <div class="sp8"></div><a class="btn secondary">Copy image prompt</a>
+      <div class="sp12"></div>
+      <a class="btn primary">Copy video prompt + open Flow</a>
+    </div>
+  </div>
+  <div class="nav"><div><span class="ic">⌂</span>Home</div><div><span class="ic">▤</span>Script</div><div class="on"><span class="ic">▦</span>Shots</div><div><span class="ic">ϟ</span>Auto</div><div><span class="ic">⊞</span>More</div></div>
+</div></div>
+
+<!-- AUTO -->
+<div class="wrap"><h2>4 · Auto</h2><div class="phone">
+  <div class="banner"><span class="grow">AUTO-RUN ARMED — shot 2 of 5</span><span class="stop">STOP AUTO-RUN</span></div>
+  <div class="screen">
+    <div class="title">Auto-run</div><div class="sp8"></div>
+    <p class="body">Optional and OFF until you arm it. Submits inside the Flow app only.</p>
+    <div class="sp16"></div>
+    <a class="btn danger">STOP AUTO-RUN</a>
+    <div class="sp16"></div>
+    <div class="card hero">
+      <div class="cap blue">Strong continuity</div><div class="sp8"></div>
+      <div class="headline">Image first, then animate</div><div class="sp8"></div>
+      <p class="body">Phase A makes the first-frame image. Phase B animates that exact image. No exact animate option = safe stop, no video credits spent.</p>
+    </div>
+    <div class="sp16"></div>
+    <div class="cap">Before you arm</div><div class="sp8"></div>
+    <div class="card" style="padding:8px 16px">
+      <div class="check"><span class="m ok">✓</span><span>Film plan — 4 shots left</span></div>
+      <div class="check"><span class="m ok">✓</span><span>Official Google Flow app installed</span></div>
+      <div class="check"><span class="m bad">✗</span><span class="grow">Accessibility not alive</span><span class="chip" style="margin:0">Set up</span></div>
+      <div class="check"><span class="m warn">•</span><span>Credits: up to 40 (max 50/run, header must say 10)</span></div>
+    </div>
+    <div class="sp16"></div>
+    <div class="card">
+      <div class="row"><div class="grow"><b>Continuity mode — default ON</b><p class="small">Image first, then animate.</p></div><div class="toggle"></div></div>
+      <div class="sp12"></div>
+      <div class="row"><div class="grow"><b>Allow image credits</b><p class="small">Off = stop before a paid image.</p></div><div class="toggle off"></div></div>
+      <div class="sp12"></div>
+      <div class="row"><div class="grow"><b>Use current project</b><p class="small">Off = fresh + New project.</p></div><div class="toggle off"></div></div>
+    </div>
+    <div class="sp16"></div>
+    <div class="card warncard">
+      <b style="color:#F5B544">⚠ Account risk</b><div class="sp8"></div>
+      <p class="body" style="color:#E8EBF0">Throwaway account only — never main or training accounts.</p>
+    </div>
+    <div class="sp16"></div>
+    <a class="btn primary">Arm auto-run in Flow app</a>
+  </div>
+  <div class="nav"><div><span class="ic">⌂</span>Home</div><div><span class="ic">▤</span>Script</div><div><span class="ic">▦</span>Shots</div><div class="on"><span class="ic">ϟ</span>Auto</div><div><span class="ic">⊞</span>More</div></div>
+</div></div>
+
+<!-- MORE -->
+<div class="wrap"><h2>5 · More</h2><div class="phone">
+  <div class="screen">
+    <div class="title">More</div><div class="sp16"></div>
+    <div class="cap">Downloaded clips — film order</div><div class="sp8"></div>
+    <div class="card">
+      <p class="body" style="color:#E8EBF0">1. shot1_market.mp4</p>
+      <p class="small">Joining inside the app is a later round — it does not fake a join.</p>
+      <div class="sp12"></div>
+      <a class="btn secondary">Import downloaded clips</a><div class="sp8"></div>
+      <a class="btn secondary">Share clips in order</a>
+    </div>
+    <div class="sp16"></div>
+    <div class="cap">Self-test</div><div class="sp8"></div>
+    <div class="card">
+      <p class="body" style="color:#E8EBF0">✓ Planner · ✓ Clipboard · ✓ Flow app<br>✓ Storage · ✓ Service alive · ✓ Queue idle</p>
+      <div class="sp12"></div><a class="btn secondary">Run self-test</a>
+    </div>
+    <div class="sp16"></div>
+    <div class="cap">Accessibility setup (Oppo)</div><div class="sp8"></div>
+    <div class="card">
+      <p class="body" style="color:#E8EBF0">1. Open Accessibility settings<br>2. Installed apps → FlowMobile Auto → ON<br>3. Battery → Unrestricted<br>4. Self-test: heartbeat alive</p>
+      <div class="sp12"></div><a class="btn secondary">Open Accessibility settings</a>
+    </div>
+    <div class="sp16"></div>
+    <div class="cap">Safety &amp; credits</div><div class="sp8"></div>
+    <div class="card"><p class="body" style="color:#E8EBF0">50 free/day = 5 × 10. Omni (24) never selected. One tap per stage, no retries, STOP always reachable.</p></div>
+    <div class="sp16"></div>
+    <div class="cap">About</div><div class="sp8"></div>
+    <div class="card">
+      <div class="kv" style="margin-top:0"><b>App</b><span>FlowMobile</span></div>
+      <div class="kv"><b>Version</b><span>0.5.0</span></div>
+    </div>
+  </div>
+  <div class="nav"><div><span class="ic">⌂</span>Home</div><div><span class="ic">▤</span>Script</div><div><span class="ic">▦</span>Shots</div><div><span class="ic">ϟ</span>Auto</div><div class="on"><span class="ic">⊞</span>More</div></div>
+</div></div>
+
+</div>
+</body>
+</html>
