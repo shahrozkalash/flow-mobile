@@ -237,6 +237,7 @@ object AutoRun {
         var imageSettingsCloseTapped: Boolean = false,
         var imageSettingsCountTapped: Boolean = false,
         var imageSettingsAspectTapped: Boolean = false,
+        var imageSettingsLastTapAt: Long = 0L,
         var imageSettingsBackTapped: Boolean = false,
         var imageHeaderCredits: Int = -1,
         var tapped: Boolean = false,
@@ -357,6 +358,87 @@ object AutoRun {
             m.groupValues[1].toIntOrNull()?.let { out.add(it) }
         }
         return out
+    }
+
+    /**
+     * v0.6.4 (Sheroz real sheet): aspect/count segment labels are
+     * custom-drawn and NOT exposed to accessibility. The only count
+     * evidence is the composer combined label, e.g. "nano banana 3 x1"
+     * / "veo 3.1 lite x1". A word-boundary x-token in a model label is
+     * the selected-count proof; standalone x1..x4 option labels (when
+     * exposed at all) prove nothing about selection.
+     */
+    fun combinedCountTokens(labels: List<String>): Set<Int> {
+        val out = mutableSetOf<Int>()
+        val re = Regex("\\bx([1-4])\\b")
+        for (raw in labels) {
+            val label = normalizeLabel(raw)
+            val isModel = IMAGE_MODEL_PHRASES.any { it in label } ||
+                VEO_MODEL_PHRASES.any { it in label } ||
+                OMNI_MODEL_PHRASES.any { it in label }
+            if (!isModel) continue
+            for (m in re.findAll(label)) {
+                m.groupValues[1].toIntOrNull()?.let { out.add(it) }
+            }
+        }
+        return out
+    }
+
+    /** Selected output count from combined model label, null if
+     *  missing or conflicting (x1 and x4 both claimed). */
+    fun combinedCountProof(labels: List<String>): Int? {
+        val tokens = combinedCountTokens(labels)
+        return if (tokens.size == 1) tokens.first() else null
+    }
+
+    /** Sheet aspect rows as drawn by Flow (Sheroz recordings):
+     *  image sheet 5 cells, video sheet 2 cells. */
+    val IMAGE_SHEET_ASPECTS = listOf("16:9", "4:3", "1:1", "3:4", "9:16")
+    val VIDEO_SHEET_ASPECTS = listOf("16:9", "9:16")
+    const val SHEET_ROW_ASPECT = 0
+    const val SHEET_ROW_COUNT = 1
+    const val SHEET_COUNT_CELLS = 4
+
+    data class SheetTapPoint(val x: Int, val y: Int, val diag: String)
+
+    /**
+     * Geometric centre of a sheet segment cell, derived only from
+     * exposed anchors: header node bounds (top) and model-row node
+     * bounds (bottom). Aspect row sits 1/3 of the header->model gap,
+     * count row 2/3 (equal row spacing in both recordings); the
+     * segmented container spans 4%..96% of screen width. Returns
+     * null when geometry is unsafe (anchors missing/inverted/gap
+     * implausible) so the caller stops visibly instead of guessing
+     * a tap outside the sheet.
+     */
+    fun sheetSegmentPoint(
+        screenW: Int, screenH: Int,
+        headerTop: Int, headerBottom: Int,
+        modelTop: Int, modelBottom: Int,
+        cells: Int, index: Int, row: Int
+    ): SheetTapPoint? {
+        if (screenW <= 0 || screenH <= 0) return null
+        if (cells !in 2..5 || index !in 0 until cells) return null
+        if (row != SHEET_ROW_ASPECT && row != SHEET_ROW_COUNT) return null
+        val headerCenter = (headerTop + headerBottom) / 2
+        val modelCenter = (modelTop + modelBottom) / 2
+        val gap = modelCenter - headerCenter
+        // Anchors must be a plausible bottom sheet: header in lower
+        // 2/3, model below it, row gap a sane fraction of screen.
+        if (headerCenter < screenH * 30 / 100) return null
+        if (modelCenter > screenH * 99 / 100) return null
+        if (gap < screenH * 12 / 100 || gap > screenH * 50 / 100) return null
+        if (headerBottom <= headerTop || modelBottom <= modelTop) return null
+        val rowY = headerCenter + gap * (row + 1) / 3
+        if (rowY <= headerBottom || rowY >= modelTop) return null
+        val left = screenW * 4 / 100
+        val right = screenW * 96 / 100
+        val x = left + (right - left) * (2 * index + 1) / (2 * cells)
+        if (x <= left || x >= right) return null
+        val diag = "sheet geometry: header ${headerCenter * 100 / screenH}%," +
+            " model ${modelCenter * 100 / screenH}%, row ${rowY * 100 / screenH}%," +
+            " cell ${index + 1}/$cells at ${x * 100 / screenW}% width"
+        return SheetTapPoint(x, rowY, diag)
     }
 
     fun aspectTokens(labels: List<String>): Set<String> =
@@ -736,6 +818,7 @@ object AutoRun {
                         s.optBoolean("imageSettingsCloseTapped", false),
                         s.optBoolean("imageSettingsCountTapped", false),
                         s.optBoolean("imageSettingsAspectTapped", false),
+                        s.optLong("imageSettingsLastTapAt", 0L),
                         s.optBoolean("imageSettingsBackTapped", false),
                         s.optInt("imageHeaderCredits", -1),
                         s.optBoolean("tapped", false), s.optBoolean("downloadTapped", false),
@@ -863,6 +946,7 @@ object AutoRun {
                             put("imageSettingsCloseTapped", s.imageSettingsCloseTapped)
                             put("imageSettingsCountTapped", s.imageSettingsCountTapped)
                             put("imageSettingsAspectTapped", s.imageSettingsAspectTapped)
+                            put("imageSettingsLastTapAt", s.imageSettingsLastTapAt)
                             put("imageSettingsBackTapped", s.imageSettingsBackTapped)
                             put("imageHeaderCredits", s.imageHeaderCredits)
                             put("tapped", s.tapped); put("downloadTapped", s.downloadTapped)
