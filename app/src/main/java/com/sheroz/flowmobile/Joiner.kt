@@ -1,7 +1,7 @@
 package com.sheroz.flowmobile
 
 /**
- * FlowMobile v0.6.0 — clip joining, PURE logic only.
+ * FlowMobile v0.6.1 — clip joining, PURE logic only.
  *
  * No Android imports in this file on purpose: timestamp math,
  * mismatch detection, filename sanitising and the gallery path are
@@ -51,11 +51,169 @@ object Joiner {
         val audioMime: String?,
         val audioSampleRate: Int,
         val audioChannels: Int,
-        val audioCsdHash: Int?
+        val audioCsdHash: Int?,
+        // Sample aspect ratio (0 = container did not say). A SAR
+        // mismatch would squeeze/stretch the picture if joined, so
+        // it refuses like a resolution mismatch — never crushed.
+        val sarWidth: Int = 0,
+        val sarHeight: Int = 0,
+        // File size in bytes (0 = unknown); drives free-space check
+        // and the post-join no-crush size verification.
+        val sizeBytes: Long = 0L
     ) {
         val hasVideo: Boolean get() = videoMime != null
         val hasAudio: Boolean get() = audioMime != null
         val durationSeconds: Double get() = durationUs / 1_000_000.0
+    }
+
+    // --- crash / no-crush guards (v0.6.1 hardening) ---
+
+    /** Largest single compressed sample we will buffer. A 4K keyframe
+     *  is a few MB; anything past this is corrupt/hostile, and trying
+     *  to allocate it is how joiners crash with OOM. Refuse plainly. */
+    const val MAX_SAMPLE_BYTES: Long = 32L * 1024 * 1024
+    const val MIN_BUFFER_BYTES: Int = 1 shl 20
+    /** Container max-input-size hints are untrusted; clamp the first
+     *  allocation, grow only to a real sample size (capped above). */
+    const val MAX_INITIAL_BUFFER_BYTES: Int = 8 shl 20
+    /** Timing nudge cap: past this, B-frame reordering would visibly
+     *  shift sound/picture — refuse instead of crushing timing. */
+    const val MAX_PTS_SHIFT_US: Long = 500_000L
+
+    /** Buffer capacity for one sample, or null = refuse (too big /
+     *  invalid). Never overflows: sample sizes arrive as Long. */
+    fun bufferCapacityFor(sampleSize: Long): Int? = when {
+        sampleSize <= 0L -> null
+        sampleSize > MAX_SAMPLE_BYTES -> null
+        else -> maxOf(MIN_BUFFER_BYTES, sampleSize.toInt())
+    }
+
+    fun initialBufferCapacity(maxInputSizeHint: Int): Int =
+        maxInputSizeHint.coerceIn(MIN_BUFFER_BYTES, MAX_INITIAL_BUFFER_BYTES)
+
+    /** Free bytes needed before joining: the film is about the sum of
+     *  the clips, plus margin. Unknown clip sizes count as 32 MB
+     *  each so an unknown never becomes a mid-join storage crash. */
+    fun requiredFreeBytes(clipSizes: List<Long>): Long {
+        var sum = 0L
+        for (size in clipSizes) {
+            sum += if (size > 0L) size else 32L * 1024 * 1024
+            if (sum > Long.MAX_VALUE / 4) return Long.MAX_VALUE / 4
+        }
+        val margin = maxOf(16L * 1024 * 1024, sum / 10L)
+        return sum + margin
+    }
+
+    fun hasEnoughSpace(freeBytes: Long, clipSizes: List<Long>): Boolean =
+        freeBytes >= requiredFreeBytes(clipSizes)
+
+    /** Can Android's MP4 muxer even hold this codec on this phone?
+     *  Checked before joining so VP9/AV1 clips refuse with a plain
+     *  reason instead of dying inside addTrack. */
+    fun muxerCanHold(videoMime: String?, audioMime: String?, sdkInt: Int): String? {
+        val videoOk = when (videoMime) {
+            "video/avc" -> true
+            "video/hevc" -> sdkInt >= 29
+            "video/av01" -> sdkInt >= 34
+            else -> false
+        }
+        if (!videoOk) return "video codec $videoMime cannot be stored " +
+            "in an MP4 film on this Android version"
+        val audioOk = when (audioMime) {
+            null, "audio/mp4a-latm", "audio/amr-nb", "audio/amr-wb",
+            "audio/ac3", "audio/eac3" -> true
+            else -> false
+        }
+        if (!audioOk) return "audio codec $audioMime cannot be stored " +
+            "in an MP4 film on this Android version"
+        return null
+    }
+
+    data class VerifyResult(
+        val ok: Boolean,
+        val problems: List<String>,
+        /** Output size as % of the clips combined (100 = same bytes). */
+        val sizePercent: Int
+    )
+
+    /**
+     * Post-join no-crush verification. The joined film must read back
+     * with the same resolution/rotation (no squeeze, no resize), about
+     * the summed duration, and about the summed bytes — stream copy
+     * keeps ~100% (only per-clip container overhead disappears). A
+     * film that fails is deleted, never saved crushed to the gallery.
+     */
+    fun verifyOutput(
+        expectedDurationUs: Long, actualDurationUs: Long,
+        expectedWidth: Int, expectedHeight: Int,
+        actualWidth: Int, actualHeight: Int,
+        expectedRotationDeg: Int, actualRotationDeg: Int,
+        expectedFps: Int, actualFps: Int,
+        inputBytes: Long, outputBytes: Long
+    ): VerifyResult {
+        val problems = mutableListOf<String>()
+        if (outputBytes <= 0L) problems.add("joined file is empty")
+        val tolUs = maxOf(1_500_000L, expectedDurationUs / 10L)
+        if (actualDurationUs <= 0L ||
+            kotlin.math.abs(actualDurationUs - expectedDurationUs) > tolUs)
+            problems.add("duration reads back " +
+                "${formatDurationUs(actualDurationUs)}, expected about " +
+                formatDurationUs(expectedDurationUs))
+        if (actualWidth != expectedWidth || actualHeight != expectedHeight)
+            problems.add("resolution reads back " +
+                "${actualWidth}×${actualHeight}, expected " +
+                "${expectedWidth}×${expectedHeight} (picture would be crushed)")
+        if (actualRotationDeg != expectedRotationDeg)
+            problems.add("rotation reads back ${actualRotationDeg}°, " +
+                "expected ${expectedRotationDeg}°")
+        if (expectedFps > 0 && actualFps > 0 &&
+            kotlin.math.abs(actualFps - expectedFps) > 1)
+            problems.add("frame rate reads back $actualFps fps, " +
+                "expected $expectedFps fps")
+        val sizePercent = if (inputBytes > 0L && outputBytes > 0L)
+            ((outputBytes * 100L) / inputBytes).toInt() else 100
+        if (inputBytes > 0L && sizePercent < 70)
+            problems.add("joined file is only $sizePercent% of the " +
+                "clips' bytes — samples were lost")
+        if (inputBytes > 0L && sizePercent > 130)
+            problems.add("joined file is $sizePercent% of the clips' " +
+                "bytes — something was duplicated")
+        return VerifyResult(problems.isEmpty(), problems, sizePercent)
+    }
+
+    /** Plain-words error for any joining failure. Class name + message
+     *  in, human sentence out — the app must never crash or show a
+     *  raw stack trace while attaching clips. */
+    fun friendlyError(className: String, message: String?, clipName: String?): String {
+        val where = if (clipName.isNullOrBlank()) "" else " (clip \"$clipName\")"
+        val msg = message.orEmpty()
+        return when {
+            className.contains("OutOfMemory") ->
+                "Not enough free memory to attach these clips$where. " +
+                    "Close other apps and try again — nothing was saved."
+            className.contains("Security") || msg.contains("permission", true) ->
+                "FlowMobile lost permission to read a clip$where. " +
+                    "Remove it and import it again — nothing was saved."
+            msg.contains("No space", true) || msg.contains("ENOSPC", true) ->
+                "Phone storage filled up while attaching clips. " +
+                    "Free some space and try again — nothing was saved."
+            className.contains("FileNotFound") ->
+                "A clip file is missing$where — it may have been moved " +
+                    "or deleted. Remove it and import again."
+            else ->
+                "Could not attach the clips$where: " +
+                    (msg.ifBlank { className.substringAfterLast('.') }) +
+                    ". Nothing was saved and your clips are unchanged."
+        }
+    }
+
+    fun formatBytes(bytes: Long): String = when {
+        bytes <= 0L -> "0 KB"
+        bytes < 1024L * 1024 -> "${bytes / 1024} KB"
+        bytes < 1024L * 1024 * 1024 ->
+            String.format(java.util.Locale.US, "%.1f MB", bytes / 1048576.0)
+        else -> String.format(java.util.Locale.US, "%.2f GB",
+            bytes / 1073741824.0)
     }
 
     // --- concat timestamp math ---
@@ -152,6 +310,9 @@ object Joiner {
             if (c.durationUs <= 0L) problems.add(
                 "Clip ${i + 1} (${c.name}) reports no duration — " +
                     "the file may be damaged or still downloading.")
+            if (c.hasVideo && (c.width <= 0 || c.height <= 0)) problems.add(
+                "Clip ${i + 1} (${c.name}) reports no picture size — " +
+                    "the file may be damaged.")
         }
         if (problems.isNotEmpty()) return problems
 
@@ -170,6 +331,14 @@ object Joiner {
                 kotlin.math.abs(c.frameRate - ref.frameRate) > 1) problems.add(
                 "$label is ${c.frameRate} fps but clip 1 is " +
                     "${ref.frameRate} fps — lossless join needs the same frame rate.")
+            if (c.sarWidth > 0 && c.sarHeight > 0 &&
+                ref.sarWidth > 0 && ref.sarHeight > 0 &&
+                (c.sarWidth * ref.sarHeight != ref.sarWidth * c.sarHeight))
+                problems.add(
+                    "$label has a different pixel shape " +
+                        "(${c.sarWidth}:${c.sarHeight}) than clip 1 " +
+                        "(${ref.sarWidth}:${ref.sarHeight}) — joining " +
+                        "would squeeze the picture, so it refuses.")
             if (c.rotationDeg != ref.rotationDeg) problems.add(
                 "$label is rotated ${c.rotationDeg}° but clip 1 is " +
                     "${ref.rotationDeg}° — join clips shot the same way up.")
