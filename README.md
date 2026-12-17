@@ -1,4 +1,15 @@
-# FlowMobile (working title) — v0.5.0, local only
+# FlowMobile (working title) — v0.6.0, local only
+
+v0.6.0 = clip joining + gallery save (Sheroz approved): the More
+screen hosts a Clips/Join studio — import up to 5 downloaded clips
+in shot order, reorder/remove, per-clip duration/resolution/fps/
+sound + total, then **Join into film** (lossless stream-copy concat
+via MediaExtractor/MediaMuxer, audio preserved, progress + cancel)
+and **Save to gallery** (MediaStore Movies/FlowMobile, no storage
+permission), plus Share/Open. Mismatched clips refuse with the
+difference named; no transcode fallback, no fake output. See
+"Clip joining" below. Local only — not pushed until the workflow's
+release tag is dynamic (it now derives from versionName).
 
 v0.5.0 = professional design round (Sheroz: "Work on design, make
 deep analysis build professional design"; see DESIGN.md +
@@ -140,13 +151,62 @@ rides above every screen.
    official Flow app (browser fallback). You paste, tap Generate,
    download — your hand, your account, normal human use.
 5. Shot checklist: planned → copied → generated → downloaded (tap to change).
-6. Import downloaded clips (system picker), keep them in film order,
-   share the ordered set to an editor.
+6. Import up to 5 downloaded clips (system picker), reorder/remove,
+   join them losslessly into one film, save to the gallery
+   (Movies/FlowMobile), share/open it — see "Clip joining".
 7. Project auto-saves on the phone; Save/Load buttons too.
 8. One-tap self-test: planner, clipboard, Flow app/browser, storage,
    accessibility service heartbeat (actually alive, not just the toggle),
    auto queue state — with the fix named for each failure. All errors
    show in a red box / auto status line, never silent.
+
+## Clip joining + gallery save (v0.6.0)
+
+More → **Clips — Join studio**:
+
+1. **Import downloaded clips** (up to 5, system picker, persistable
+   read permission kept; the ordered list survives restart even with
+   no saved project). Each clip shows duration · resolution · fps ·
+   sound/silent, read from the file itself; total film time is shown.
+   ↑/↓ reorder, ✕ removes. Order on screen = film order.
+2. **Join into film · 40s** — lossless stream-copy concat
+   (`MediaExtractor` → `MediaMuxer`, samples copied bit-for-bit, no
+   decode/re-encode, no quality loss, no dependencies). Video and
+   audio tracks are both copied with per-segment timestamp offsets
+   (segment start normalised so A/V sync inside each clip is kept;
+   a monotonic guard nudges a track by milliseconds if a rounded
+   container duration would overlap the next segment). Keyframe
+   flags preserved; rotation hint carried over. Progress bar +
+   **Cancel join**; a cancelled/failed join deletes its partial file.
+   The result is verified (bytes + readable duration ≈ sum of clips)
+   before "Joined film ready" is shown. The Shots filmstrip and the
+   studio filmstrip both show the joined state.
+3. **Save to gallery** — Android 10+ (API 29+): MediaStore
+   `Movies/FlowMobile` with the `IS_PENDING` pattern, **no storage
+   permission requested** (zero-permission rule kept); the saved row
+   is verified and its real name/path shown. Filename comes from the
+   film title + date, sanitised (`The_Boy_Who_Flew_20261217_1830.mp4`).
+   Android 8/9 (API 26–28): gallery insert would need
+   `WRITE_EXTERNAL_STORAGE`, which FlowMobile refuses to ask for, so
+   the film saves to the app's own `Movies/FlowMobile` folder and the
+   UI says so plainly — **Share film** still sends it anywhere.
+4. **Share film** / **Open film** (gallery/player chooser) work from
+   the gallery copy once saved, or from the in-app joined file via a
+   non-exported, traversal-guarded content provider before that.
+
+**Mismatch behaviour (honest refusal, no transcode fallback):**
+stream copy only works when clips share codec, resolution, frame
+rate, rotation, codec-config (csd) and audio setup (codec/rate/
+channels, or all silent). Typical Veo downloads from one project
+match. If they don't, the join refuses *before creating any file*
+and names each difference ("Clip 3 is 1080×1920 but clip 1 is
+720×1280…") in the pinned error card and the studio status line.
+Re-encoding mismatched clips is deliberately not built (no bundled
+encoder/dependencies); re-download at matching settings instead.
+Clips must also start on a keyframe (Flow downloads do) and must not
+be DRM/encrypted. Pure logic (timestamp math, mismatch rules,
+filename, gallery path, reorder) is in `Joiner.kt` with JVM unit
+tests (`JoinerTest.kt`); Android code is separate in `FilmJoiner.kt`.
 
 ## Strong continuity (v0.3.0)
 
@@ -330,11 +390,12 @@ before submitting and requires exactly 10; x2/x3/x4 multiply it
 (x4 = 40) and are corrected to x1 or the run stops.
 
 ## What it does NOT do (honest list)
-- **No clip joining yet (later round).** Joining same-format MP4s reliably on
-  Android needs MediaMuxer/MediaCodec work and real-device proof with
-  actual Flow downloads (codec, fps, audio track). the app keeps the ordered
-  clip list and shares it; it does not fake a join. Estimate: half a
-  day of build + your test with 2 real clips.
+- **Joining is lossless-only.** Mismatched clips (different codec/
+  resolution/fps/audio) refuse with the difference named — there is
+  no transcode/re-encode fallback, no transitions, title card,
+  captions burn-in, music or thumbnail (later rounds if wanted).
+  Joining is uncompiled until CI and untested on the Oppo until
+  Sheroz joins 2 real Flow downloads.
 - No narration/captions (desktop version uses local models + FFmpeg;
   phone equivalents are a later round).
 - Story quality is template-based, not Claude. Prompts are editable —
