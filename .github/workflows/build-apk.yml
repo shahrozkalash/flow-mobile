@@ -39,8 +39,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v0.5.0 app/build/outputs/apk/debug/app-debug.apk \
-            --title "FlowMobile v0.5.0" \
-            --notes "FlowMobile v0.5.0 debug APK. Detailed human story scripts, strong image-first continuity, professional 5-screen design. First device test: 1 shot only, throwaway Flow account." \
-          || gh release upload v0.5.0 app/build/outputs/apk/debug/app-debug.apk --clobber
+          VERSION="$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')"
+          test -n "$VERSION"
+          TAG="v$VERSION"
+          echo "Publishing FlowMobile $TAG"
+          gh release create "$TAG" app/build/outputs/apk/debug/app-debug.apk \
+            --title "FlowMobile $TAG" \
+            --notes "FlowMobile $TAG debug APK. Detailed human story scripts, strong image-first continuity, professional 5-screen design, lossless clip joining + gallery save (Movies/FlowMobile). First device test: 1 shot only, throwaway Flow account; join test: 2 downloaded clips." \
+          || gh release upload "$TAG" app/build/outputs/apk/debug/app-debug.apk --clobber
       - run: ./gradlew testDebugUnitTest --stacktrace
