@@ -27,16 +27,24 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * FlowMobile v0.5.0 — professional redesign (see DESIGN.md).
+ * FlowMobile v0.6.0 — clip joining + gallery save (see README).
  * Five bottom-nav screens: Home / Script / Shots / Auto / More.
+ * More hosts the Clips/Join studio: import up to 5 downloaded clips,
+ * reorder, join losslessly into one MP4, save to Movies/FlowMobile.
  * Cinematic film-studio identity: dark charcoal, silver, electric
  * blue accent only, amber for credits/warnings, red only STOP.
  *
@@ -80,8 +88,10 @@ class MainActivity : Activity() {
     private lateinit var autoChecklistBox: LinearLayout
     private lateinit var autoStatusView: TextView
 
-    // More
-    private lateinit var clipsView: TextView
+    // More / Clips-Join studio
+    private lateinit var clipsBox: LinearLayout
+    private lateinit var joinStatusView: TextView
+    private lateinit var joinProgress: ProgressBar
     private lateinit var selfTestView: TextView
 
     // Chrome
@@ -106,6 +116,14 @@ class MainActivity : Activity() {
     private var project: ProjectPlan? = null
     private val clipUris = mutableListOf<Uri>()
     private val clipNames = mutableListOf<String>()
+    private val clipSpecs = mutableListOf<Joiner.ClipSpec?>()
+    private val clipProbeErrors = mutableMapOf<Uri, String>()
+    private val joining = AtomicBoolean(false)
+    private val savingFilm = AtomicBoolean(false)
+    private var joinedFile: File? = null
+    private var joinedDurationUs: Long = 0L
+    private var savedFilmUri: Uri? = null
+    private var savedFilmLocation: String = ""
     private val promptEditors = mutableListOf<Pair<EditText, EditText>>() // image, video per shot
     private val statusPills = mutableListOf<TextView>()
     private val expandedShots = mutableSetOf(1)
@@ -115,6 +133,11 @@ class MainActivity : Activity() {
         const val FLOW_APP_PACKAGE = "com.google.android.apps.labs.whisk"
         const val PREFS = "flowmobile"
         const val KEY_PROJECT = "project_json"
+        const val KEY_CLIPS = "clips_json"
+        const val KEY_JOINED_NAME = "joined_name"
+        const val KEY_JOINED_DURATION = "joined_duration_us"
+        const val KEY_SAVED_URI = "saved_film_uri"
+        const val KEY_SAVED_LOCATION = "saved_film_location"
         const val REQ_IMPORT = 41
         const val SCREEN_HOME = 0
         const val SCREEN_SCRIPT = 1
@@ -234,6 +257,7 @@ class MainActivity : Activity() {
             }
         }
         updateSegmented()
+        loadClips()
         loadProject(silentIfNone = true)
         renderAll()
         showScreen(currentScreen)
@@ -262,6 +286,8 @@ class MainActivity : Activity() {
         // Reload so shot statuses marked by the auto service show up here
         // instead of being overwritten by this screen's older copy.
         loadProject(silentIfNone = true)
+        // A join that finished while rotated/backgrounded lands here.
+        if (joinedFile == null) { restoreJoinedState(); renderClips() }
         refreshAutoStatus()
         uiHandler.removeCallbacks(autoStatusRefresher)
         uiHandler.postDelayed(autoStatusRefresher, 2_000L)
@@ -836,6 +862,18 @@ class MainActivity : Activity() {
             strip.addView(frame)
         }
         filmstripBox.addView(strip)
+        val joined = joinedFile
+        if (joined != null && joined.exists()) {
+            filmstripBox.addView(Design.spacer(this, Design.SP_S))
+            val row = Design.row(this)
+            row.addView(Design.statusPill(this,
+                "Joined film · ${Joiner.formatDurationUs(joinedDurationUs)}",
+                Design.GREEN, Design.GREEN_SOFT))
+            row.addView(Design.body(this,
+                if (savedFilmUri != null) "  Saved: $savedFilmLocation"
+                else "  Not in gallery yet — More → Save to gallery"))
+            filmstripBox.addView(row)
+        }
     }
 
     private fun renderShots(keepEdits: Boolean = false) {
@@ -1207,19 +1245,34 @@ class MainActivity : Activity() {
         col.addView(Design.title(this, "More"))
         col.addView(Design.spacer(this, Design.SP_L))
 
-        col.addView(Design.sectionLabel(this, "Downloaded clips — film order"))
+        col.addView(Design.sectionLabel(this, "Clips — Join studio"))
         col.addView(Design.spacer(this, Design.SP_S))
         val clipsCard = Design.card(this)
-        clipsView = Design.body(this, "No clips imported yet.", Design.SILVER)
-        clipsCard.addView(clipsView)
+        clipsCard.addView(Design.body(this,
+            "Download each shot from Flow, import the clips here in " +
+                "film order (up to ${Joiner.MAX_CLIPS}), then join them " +
+                "into one film and save it to your gallery. Joining is " +
+                "lossless — no quality loss — so clips must match " +
+                "(same size, frame rate and sound).",
+            Design.SILVER))
         clipsCard.addView(Design.spacer(this, Design.SP_M))
-        clipsCard.addView(Design.secondaryButton(this, "Import downloaded clips") {
-            importClips()
-        })
-        clipsCard.addView(Design.spacer(this, Design.SP_S))
-        clipsCard.addView(Design.secondaryButton(this, "Share clips in order") {
-            shareClips()
-        })
+        clipsBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = Design.matchWrap()
+        }
+        clipsCard.addView(clipsBox)
+        clipsCard.addView(Design.spacer(this, Design.SP_M))
+        joinProgress = ProgressBar(this, null,
+            android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            visibility = View.GONE
+            layoutParams = Design.matchWrap()
+            contentDescription = "Join progress"
+        }
+        clipsCard.addView(joinProgress)
+        joinStatusView = Design.body(this, "", Design.SILVER_DIM)
+        clipsCard.addView(joinStatusView)
         col.addView(clipsCard)
         col.addView(Design.spacer(this, Design.SP_L))
 
@@ -1294,7 +1347,7 @@ class MainActivity : Activity() {
         val aboutCard = Design.card(this)
         aboutCard.addView(Design.keyValue(this, "App", "FlowMobile"))
         aboutCard.addView(Design.spacer(this, Design.SP_S))
-        aboutCard.addView(Design.keyValue(this, "Version", "0.5.0"))
+        aboutCard.addView(Design.keyValue(this, "Version", "0.6.0"))
         aboutCard.addView(Design.spacer(this, Design.SP_S))
         aboutCard.addView(Design.keyValue(this, "Design",
             "Film-studio dark · silver · electric blue"))
@@ -1587,6 +1640,11 @@ class MainActivity : Activity() {
 
 
     private fun importClips() {
+        if (clipUris.size >= Joiner.MAX_CLIPS) {
+            showError("Film is full (${Joiner.MAX_CLIPS} clips). " +
+                "Remove a clip before importing another.")
+            return
+        }
         try {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
@@ -1609,19 +1667,29 @@ class MainActivity : Activity() {
         }
         val uris = mutableListOf<Uri>()
         data.clipData?.let { cd -> for (i in 0 until cd.itemCount) uris.add(cd.getItemAt(i).uri) }
-        data.data?.let { uris.add(it) }
+        data.data?.let { if (it !in uris) uris.add(it) }
         if (uris.isEmpty()) { showError("Picker returned no files."); return }
+        var added = 0
+        var skippedFull = 0
         for (uri in uris) {
             if (uri in clipUris) continue
-            if (clipUris.size >= 20) { showError("Clip list capped at 20."); break }
+            if (clipUris.size >= Joiner.MAX_CLIPS) { skippedFull++; continue }
             try {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } catch (e: Exception) {
                 showError("Imported a clip but could not keep permission for it after restart: ${e.message}")
             }
-            clipUris.add(uri); clipNames.add(displayName(uri))
+            clipUris.add(uri); clipNames.add(displayName(uri)); clipSpecs.add(null)
+            added++
         }
-        clearError(); renderClips(); saveProject(showOk = false)
+        if (added > 0) onClipListChanged("Imported $added clip(s). " +
+            "Check the order matches your shots, then Join into film.")
+        if (skippedFull > 0) showError(
+            "$skippedFull clip(s) not imported — a film holds at most " +
+                "${Joiner.MAX_CLIPS} clips.")
+        else if (added > 0) clearError()
+        renderClips()
+        probeClipsAsync()
     }
 
     private fun displayName(uri: Uri): String {
@@ -1632,10 +1700,421 @@ class MainActivity : Activity() {
         } catch (e: Exception) { uri.lastPathSegment ?: "clip" }
     }
 
+    /** Any change to the clip list makes a previous join stale. */
+    private fun onClipListChanged(status: String) {
+        if (joinedFile != null) {
+            joinedFile = null; joinedDurationUs = 0L
+            savedFilmUri = null; savedFilmLocation = ""
+            persistJoinedState()
+            renderFilmstrip()
+        }
+        saveClips()
+        if (project != null) saveProject(showOk = false)
+        if (::joinStatusView.isInitialized) joinStatusView.text = status
+    }
+
+    private fun moveClip(from: Int, delta: Int) {
+        if (joining.get()) { showError("Wait for the join to finish, or cancel it first."); return }
+        val order = clipUris.indices.toList()
+        val movedOrder = Joiner.moved(order, from, delta)
+        if (movedOrder == order) return
+        val uris = movedOrder.map { clipUris[it] }
+        val names = movedOrder.map { clipNames[it] }
+        val specs = movedOrder.map { clipSpecs.getOrNull(it) }
+        clipUris.clear(); clipUris.addAll(uris)
+        clipNames.clear(); clipNames.addAll(names)
+        clipSpecs.clear(); clipSpecs.addAll(specs)
+        onClipListChanged("Clip order changed — this is the film order.")
+        renderClips()
+    }
+
+    private fun removeClip(index: Int) {
+        if (joining.get()) { showError("Wait for the join to finish, or cancel it first."); return }
+        if (index !in clipUris.indices) return
+        val name = clipNames.getOrNull(index) ?: "clip"
+        clipProbeErrors.remove(clipUris[index])
+        clipUris.removeAt(index); clipNames.removeAt(index)
+        if (index < clipSpecs.size) clipSpecs.removeAt(index)
+        onClipListChanged("Removed $name.")
+        renderClips()
+    }
+
+    /** Read duration/resolution/fps/audio for clips not probed yet. */
+    private fun probeClipsAsync() {
+        val todo = clipUris.mapIndexedNotNull { i, uri ->
+            if (clipSpecs.getOrNull(i) == null && uri !in clipProbeErrors)
+                uri to (clipNames.getOrNull(i) ?: "clip") else null
+        }
+        if (todo.isEmpty()) return
+        Thread {
+            for ((uri, name) in todo) {
+                try {
+                    val probed = FilmJoiner.probe(this, uri, name)
+                    uiHandler.post {
+                        val idx = clipUris.indexOf(uri)
+                        if (idx >= 0) {
+                            while (clipSpecs.size <= idx) clipSpecs.add(null)
+                            clipSpecs[idx] = probed.spec
+                            renderClips()
+                        }
+                    }
+                } catch (e: Exception) {
+                    uiHandler.post {
+                        clipProbeErrors[uri] = e.message ?: "Could not read clip"
+                        renderClips()
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun smallClipButton(label: String, description: String,
+                                onClick: () -> Unit): Button =
+        Design.secondaryButton(this, label, onClick).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = Design.dp(this@MainActivity, Design.SP_S)
+            }
+            contentDescription = description
+            textSize = 14f
+        }
+
     private fun renderClips() {
-        clipsView.text = if (clipNames.isEmpty()) "No clips imported yet. Joining clips inside the app is a later round — the app keeps the ordered list and shares it, it does not fake a join."
-        else clipNames.mapIndexed { i, n -> "${i + 1}. $n" }.joinToString("\n") +
-            "\n\nOrder = film order. Joining inside the app is a later round — it does not fake a join; share this ordered set to your editor for now."
+        if (!::clipsBox.isInitialized) return
+        clipsBox.removeAllViews()
+        if (clipUris.isEmpty()) {
+            clipsBox.addView(Design.body(this,
+                "No clips imported yet. Generate your 5 shots in Flow, " +
+                    "download them, then import them here in shot order.",
+                Design.SILVER))
+        }
+        // Filmstrip of imported clips (+ joined state at the end).
+        if (clipUris.isNotEmpty()) {
+            val strip = Design.row(this)
+            clipUris.forEachIndexed { i, _ ->
+                val frame = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    background = Design.bg(this@MainActivity, Design.RAISED,
+                        Design.R_INPUT, Design.ACCENT)
+                    minimumHeight = Design.dp(this@MainActivity, 52)
+                    val pad = Design.dp(this@MainActivity, Design.SP_XS)
+                    setPadding(pad, pad, pad, pad)
+                    layoutParams = LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (i > 0) leftMargin =
+                            Design.dp(this@MainActivity, Design.SP_S)
+                    }
+                    contentDescription = "Clip ${i + 1} of ${clipUris.size}"
+                }
+                frame.addView(Design.text(this, "${i + 1}", 17f,
+                    Design.SILVER, bold = true).apply {
+                    gravity = Gravity.CENTER; layoutParams = Design.wrapWrap()
+                })
+                frame.addView(Design.text(this,
+                    clipSpecs.getOrNull(i)?.let {
+                        Joiner.formatDurationUs(it.durationUs) } ?: "…",
+                    10.5f, Design.SILVER_DIM, bold = true).apply {
+                    gravity = Gravity.CENTER; layoutParams = Design.wrapWrap()
+                })
+                strip.addView(frame)
+            }
+            if (joinedFile?.exists() == true) {
+                val done = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    background = Design.bg(this@MainActivity,
+                        Design.GREEN_SOFT, Design.R_INPUT, Design.GREEN)
+                    minimumHeight = Design.dp(this@MainActivity, 52)
+                    val pad = Design.dp(this@MainActivity, Design.SP_XS)
+                    setPadding(pad, pad, pad, pad)
+                    layoutParams = LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        leftMargin = Design.dp(this@MainActivity, Design.SP_S)
+                    }
+                    contentDescription = "Joined film ready"
+                }
+                done.addView(Design.text(this, "FILM", 13f, Design.GREEN,
+                    bold = true).apply {
+                    gravity = Gravity.CENTER; layoutParams = Design.wrapWrap()
+                })
+                done.addView(Design.text(this,
+                    Joiner.formatDurationUs(joinedDurationUs), 10.5f,
+                    Design.SILVER, bold = true).apply {
+                    gravity = Gravity.CENTER; layoutParams = Design.wrapWrap()
+                })
+                strip.addView(done)
+            }
+            clipsBox.addView(strip)
+            clipsBox.addView(Design.spacer(this, Design.SP_M))
+        }
+        clipUris.forEachIndexed { i, uri ->
+            val spec = clipSpecs.getOrNull(i)
+            val row = Design.row(this)
+            val labels = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1.6f)
+            }
+            labels.addView(Design.text(this,
+                "${i + 1}. ${clipNames.getOrNull(i) ?: "clip"}",
+                14.5f, Design.SILVER, bold = true))
+            labels.addView(Design.text(this,
+                spec?.let { Joiner.clipMetaLine(it) }
+                    ?: clipProbeErrors[uri]
+                    ?: "reading clip info…",
+                12.5f,
+                if (clipProbeErrors.containsKey(uri)) Design.RED
+                else Design.SILVER_DIM))
+            row.addView(labels)
+            row.addView(smallClipButton("↑", "Move clip ${i + 1} earlier") {
+                moveClip(i, -1)
+            })
+            row.addView(smallClipButton("↓", "Move clip ${i + 1} later") {
+                moveClip(i, 1)
+            })
+            row.addView(smallClipButton("✕", "Remove clip ${i + 1}") {
+                removeClip(i)
+            })
+            clipsBox.addView(row)
+            clipsBox.addView(Design.spacer(this, Design.SP_S))
+        }
+        val knownSpecs = clipSpecs.filterNotNull()
+        val totalUs = Joiner.totalDurationUs(knownSpecs.map { it.durationUs })
+        if (clipUris.isNotEmpty()) {
+            clipsBox.addView(Design.body(this,
+                if (knownSpecs.size == clipUris.size)
+                    "Total film: ${Joiner.formatDurationUs(totalUs)} " +
+                        "(${clipUris.size} clip(s), order above = film order)"
+                else "Reading clip info… (${knownSpecs.size}/${clipUris.size})",
+                Design.SILVER))
+            clipsBox.addView(Design.spacer(this, Design.SP_M))
+        }
+        clipsBox.addView(Design.secondaryButton(this,
+            "Import downloaded clips (${clipUris.size}/${Joiner.MAX_CLIPS})") {
+            importClips()
+        })
+        clipsBox.addView(Design.spacer(this, Design.SP_S))
+        if (joining.get()) {
+            clipsBox.addView(Design.dangerButton(this, "Cancel join") {
+                joining.set(false)
+                joinStatusView.text = "Cancelling join…"
+            })
+        } else {
+            clipsBox.addView(Design.primaryButton(this,
+                if (totalUs > 0 && knownSpecs.size == clipUris.size &&
+                    clipUris.size >= Joiner.MIN_CLIPS)
+                    "Join into film · ${Joiner.formatDurationUs(totalUs)}"
+                else "Join into film") {
+                joinClips()
+            })
+        }
+        val joined = joinedFile
+        if (joined != null && joined.exists() && !joining.get()) {
+            clipsBox.addView(Design.spacer(this, Design.SP_M))
+            clipsBox.addView(Design.statusPill(this,
+                "Joined film ready · ${Joiner.formatDurationUs(joinedDurationUs)}",
+                Design.GREEN, Design.GREEN_SOFT))
+            clipsBox.addView(Design.spacer(this, Design.SP_S))
+            clipsBox.addView(Design.body(this,
+                "${joined.name} · ${joined.length() / 1024} KB" +
+                    if (savedFilmUri != null)
+                        "\nSaved: $savedFilmLocation"
+                    else "\nNot saved to gallery yet.",
+                Design.SILVER))
+            clipsBox.addView(Design.spacer(this, Design.SP_S))
+            clipsBox.addView(Design.primaryButton(this,
+                if (savingFilm.get()) "Saving to gallery…"
+                else if (savedFilmUri != null) "Save to gallery again"
+                else "Save to gallery") {
+                saveJoinedToGallery()
+            })
+            clipsBox.addView(Design.spacer(this, Design.SP_S))
+            val shareRow = Design.row(this)
+            shareRow.addView(Design.secondaryButton(this, "Share film") {
+                shareJoinedFilm()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            shareRow.addView(smallClipButton("Open film",
+                "Open joined film in gallery or player") {
+                openJoinedFilm()
+            })
+            clipsBox.addView(shareRow)
+        }
+        clipsBox.addView(Design.spacer(this, Design.SP_S))
+        clipsBox.addView(Design.secondaryButton(this, "Share clips in order") {
+            shareClips()
+        })
+    }
+
+    private fun joinClips() {
+        if (joining.get()) return
+        if (clipUris.size < Joiner.MIN_CLIPS) {
+            showError("Import at least ${Joiner.MIN_CLIPS} downloaded " +
+                "clips first, in film order, then join.")
+            return
+        }
+        val unreadable = clipUris.firstOrNull { it in clipProbeErrors }
+        if (unreadable != null) {
+            showError(clipProbeErrors[unreadable]
+                ?: "A clip could not be read — remove it and import again.")
+            return
+        }
+        val specs = clipSpecs.filterNotNull()
+        if (specs.size != clipUris.size) {
+            showError("Still reading clip info — wait a moment, then join.")
+            probeClipsAsync()
+            return
+        }
+        val problems = Joiner.mismatches(specs)
+        if (problems.isNotEmpty()) {
+            val msg = problems.joinToString("\n") +
+                "\nNothing was joined. FlowMobile joins losslessly " +
+                "only — it does not re-encode mismatched clips."
+            joinStatusView.text = msg
+            showError(msg)
+            return
+        }
+        clearError()
+        val uris = clipUris.toList()
+        val names = clipNames.toList()
+        val title = project?.title?.takeIf { it.isNotBlank() }
+            ?: project?.topic ?: "FlowMobile film"
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+        val outFile = File(File(filesDir, "joined"),
+            Joiner.filmFileName(title, stamp))
+        joining.set(true)
+        joinProgress.visibility = View.VISIBLE
+        joinProgress.progress = 0
+        joinStatusView.text = "Joining ${uris.size} clips losslessly…"
+        renderClips()
+        Thread {
+            try {
+                val result = FilmJoiner.join(this, uris, names, outFile,
+                    onProgress = { percent, segment, total ->
+                        uiHandler.post {
+                            joinProgress.progress = percent
+                            joinStatusView.text =
+                                "Joining clip $segment of $total… $percent%"
+                        }
+                    },
+                    isCancelled = { !joining.get() })
+                uiHandler.post {
+                    joining.set(false)
+                    joinProgress.visibility = View.GONE
+                    joinedFile = result.file
+                    joinedDurationUs = result.durationUs
+                    savedFilmUri = null; savedFilmLocation = ""
+                    persistJoinedState()
+                    joinStatusView.text =
+                        "Joined film ready: ${result.file.name} · " +
+                            "${Joiner.formatDurationUs(result.durationUs)} · " +
+                            "${result.sizeBytes / 1024} KB. " +
+                            "Now Save to gallery."
+                    Toast.makeText(this, "Film joined — " +
+                        Joiner.formatDurationUs(result.durationUs),
+                        Toast.LENGTH_LONG).show()
+                    renderClips(); renderFilmstrip()
+                }
+            } catch (e: Exception) {
+                uiHandler.post {
+                    val wasCancelled = !joining.get()
+                    joining.set(false)
+                    joinProgress.visibility = View.GONE
+                    val msg = e.message ?: "Join failed."
+                    joinStatusView.text = msg
+                    if (wasCancelled && msg.contains("cancelled", true)) {
+                        Toast.makeText(this, "Join cancelled — no file saved",
+                            Toast.LENGTH_LONG).show()
+                    } else {
+                        showError(msg)
+                    }
+                    renderClips()
+                }
+            }
+        }.start()
+    }
+
+    private fun saveJoinedToGallery() {
+        val file = joinedFile
+        if (file == null || !file.exists()) {
+            showError("Join the clips into a film first, then save.")
+            return
+        }
+        if (!savingFilm.compareAndSet(false, true)) return
+        joinStatusView.text = "Saving to gallery…"
+        renderClips()
+        Thread {
+            try {
+                val saved = FilmJoiner.saveToGallery(this, file, file.name)
+                uiHandler.post {
+                    savingFilm.set(false)
+                    savedFilmUri = saved.uri
+                    savedFilmLocation = saved.locationText
+                    persistJoinedState()
+                    joinStatusView.text =
+                        if (saved.inGallery)
+                            "Saved to gallery: ${saved.displayName}\n" +
+                                "Find it in ${saved.locationText}."
+                        else "Saved: ${saved.displayName}\n${saved.locationText}."
+                    Toast.makeText(this,
+                        if (saved.inGallery) "Saved to gallery — Movies/FlowMobile"
+                        else "Saved in app Movies folder",
+                        Toast.LENGTH_LONG).show()
+                    renderClips(); renderFilmstrip()
+                }
+            } catch (e: Exception) {
+                uiHandler.post {
+                    savingFilm.set(false)
+                    val msg = e.message ?: "Save failed."
+                    joinStatusView.text = msg
+                    showError(msg)
+                    renderClips()
+                }
+            }
+        }.start()
+    }
+
+    private fun joinedShareUri(): Uri? {
+        savedFilmUri?.let { return it }
+        val file = joinedFile ?: return null
+        if (!file.exists()) return null
+        return try { JoinedFilmProvider.uriFor(this, file) }
+        catch (e: Exception) { null }
+    }
+
+    private fun shareJoinedFilm() {
+        val uri = joinedShareUri()
+        if (uri == null) { showError("Join the clips into a film first, then share."); return }
+        try {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = Joiner.MIME_MP4
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newUri(contentResolver, "FlowMobile film", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "Share joined film"))
+        } catch (e: Exception) {
+            showError("Share failed: ${e.message}")
+        }
+    }
+
+    private fun openJoinedFilm() {
+        val uri = joinedShareUri()
+        if (uri == null) { showError("Join the clips into a film first, then open."); return }
+        try {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, Joiner.MIME_MP4)
+                clipData = ClipData.newUri(contentResolver, "FlowMobile film", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "Open film with"))
+        } catch (e: Exception) {
+            showError("No gallery/player could open the film: ${e.message}. " +
+                "Use Share film instead.")
+        }
     }
 
     private fun shareClips() {
@@ -1652,6 +2131,70 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Clip list persists on its own — joining must work even with
+     *  no saved project (old bug: clips only saved inside a project). */
+    private fun saveClips() {
+        try {
+            val json = JSONObject().apply {
+                put("clipNames", JSONArray(clipNames))
+                put("clipUris", JSONArray(clipUris.map { it.toString() }))
+            }
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putString(KEY_CLIPS, json.toString()).apply()
+        } catch (e: Exception) {
+            showError("Could not save clip list: ${e.message}")
+        }
+    }
+
+    private fun loadClips() {
+        try {
+            val raw = getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getString(KEY_CLIPS, null) ?: return
+            val json = JSONObject(raw)
+            val savedUris = json.optJSONArray("clipUris") ?: return
+            val savedNames = json.optJSONArray("clipNames")
+            clipUris.clear(); clipNames.clear(); clipSpecs.clear()
+            for (i in 0 until minOf(savedUris.length(), Joiner.MAX_CLIPS)) {
+                val uri = Uri.parse(savedUris.optString(i))
+                if (uri.scheme == "content" && uri !in clipUris) {
+                    clipUris.add(uri)
+                    clipNames.add(savedNames?.optString(i)
+                        ?.ifBlank { "clip" } ?: "clip")
+                    clipSpecs.add(null)
+                }
+            }
+            restoreJoinedState()
+            probeClipsAsync()
+        } catch (e: Exception) {
+            showError("Saved clip list was damaged and ignored: ${e.message}")
+        }
+    }
+
+    private fun persistJoinedState() {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putString(KEY_JOINED_NAME, joinedFile?.name ?: "")
+            .putLong(KEY_JOINED_DURATION, joinedDurationUs)
+            .putString(KEY_SAVED_URI, savedFilmUri?.toString() ?: "")
+            .putString(KEY_SAVED_LOCATION, savedFilmLocation)
+            .apply()
+    }
+
+    private fun restoreJoinedState() {
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        val name = prefs.getString(KEY_JOINED_NAME, "") ?: ""
+        if (name.isNotBlank() && !name.contains('/') &&
+            !name.contains("..")) {
+            val file = File(File(filesDir, "joined"), name)
+            if (file.exists() && file.length() > 0L) {
+                joinedFile = file
+                joinedDurationUs = prefs.getLong(KEY_JOINED_DURATION, 0L)
+                val saved = prefs.getString(KEY_SAVED_URI, "") ?: ""
+                if (saved.isNotBlank()) savedFilmUri = Uri.parse(saved)
+                savedFilmLocation =
+                    prefs.getString(KEY_SAVED_LOCATION, "") ?: ""
+            }
+        }
+    }
 
     private fun saveProject(showOk: Boolean) {
         val p = project
@@ -1780,17 +2323,22 @@ class MainActivity : Activity() {
             topicInput.setText(dirtyTopic.ifBlank { project!!.topic })
             characterInput.setText(dirtyCharacter.ifBlank { project!!.characterLock })
             styleInput.setText(dirtyStyle.ifBlank { project!!.styleLock })
-            // Restore clips (red team: URIs were never persisted).
-            clipUris.clear(); clipNames.clear()
-            val savedUris = json.optJSONArray("clipUris")
-            val savedNames = json.optJSONArray("clipNames")
-            if (savedUris != null) {
-                for (i in 0 until minOf(savedUris.length(), 20)) {
-                    val uri = Uri.parse(savedUris.optString(i))
-                    if (uri.scheme == "content" && uri !in clipUris) {
-                        clipUris.add(uri)
-                        clipNames.add(savedNames?.optString(i)?.ifBlank { "clip" } ?: "clip")
+            // Clips live in their own store now (loadClips); adopt the
+            // project-embedded list only as a one-time migration so an
+            // onResume reload can never wipe reorder/remove edits.
+            if (clipUris.isEmpty()) {
+                val savedUris = json.optJSONArray("clipUris")
+                val savedNames = json.optJSONArray("clipNames")
+                if (savedUris != null) {
+                    for (i in 0 until minOf(savedUris.length(), Joiner.MAX_CLIPS)) {
+                        val uri = Uri.parse(savedUris.optString(i))
+                        if (uri.scheme == "content" && uri !in clipUris) {
+                            clipUris.add(uri)
+                            clipNames.add(savedNames?.optString(i)?.ifBlank { "clip" } ?: "clip")
+                            clipSpecs.add(null)
+                        }
                     }
+                    if (clipUris.isNotEmpty()) { saveClips(); probeClipsAsync() }
                 }
             }
             if (editedPrompts.isNotEmpty() && editedForTopic == project!!.topic &&
@@ -1886,7 +2434,24 @@ class MainActivity : Activity() {
                 "(${q.pos + 1} of ${q.shots.size}), up to ${q.totalCredits} credits — STOP AUTO-RUN disarms"
             else "✓ Auto queue: idle/off (last stop: ${q.stopReason.ifBlank { "none" }})"
         )
-        // 7. Safety surface
+        // 7. Joiner pure logic (timestamp math / mismatch / filename)
+        lines.add(try {
+            val offsets = Joiner.segmentOffsetsUs(
+                listOf(8_000_000L, 8_000_000L, 8_000_000L))
+            val name = Joiner.filmFileName("The Boy Who Flew!", "20261217_1830")
+            val spec = Joiner.ClipSpec("a.mp4", 8_000_000L, "video/avc",
+                720, 1280, 24, 0, 1, "audio/mp4a-latm", 48000, 2, 2)
+            val mismatch = Joiner.mismatches(
+                listOf(spec, spec.copy(name = "b.mp4", width = 1080)))
+            if (offsets == listOf(0L, 8_000_000L, 16_000_000L) &&
+                name == "The_Boy_Who_Flew_20261217_1830.mp4" &&
+                mismatch.size == 1 &&
+                Joiner.GALLERY_RELATIVE_PATH == "Movies/FlowMobile")
+                "✓ Joiner: concat offsets, mismatch refusal, filename, " +
+                    "gallery path Movies/FlowMobile all check out"
+            else "✗ Joiner self-check mismatch — do not trust joining"
+        } catch (e: Exception) { "✗ Joiner self-check crashed: ${e.message}" })
+        // 8. Safety surface
         lines.add("✓ Safety by design: no INTERNET permission, no WebView, auto taps only inside the Flow app, " +
             "only while armed, + New once per run, Create=navigation only, Veo 3.1 Video mode verified, " +
             "exact/geometric submit, once per shot")
