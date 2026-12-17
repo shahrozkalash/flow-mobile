@@ -314,7 +314,7 @@ class MainActivity : Activity() {
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                minHeight = Design.dp(this@MainActivity, 56)
+                minimumHeight = Design.dp(this@MainActivity, 56)
                 layoutParams = LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 contentDescription = "$label screen"
@@ -348,7 +348,7 @@ class MainActivity : Activity() {
                 if (selected) Design.ACCENT else Design.SILVER_DIM)
             val label = item.getChildAt(1) as? TextView
             label?.setTextColor(if (selected) Design.SILVER else Design.SILVER_DIM)
-            item.contentDescription = (label?.text ?: "") + " screen" +
+            item.contentDescription = (label?.text?.toString() ?: "") + " screen" +
                 if (selected) ", selected" else ""
         }
         if (index == SCREEN_AUTO) refreshAutoStatus()
@@ -807,7 +807,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 background = Design.bg(this@MainActivity, Design.RAISED,
                     Design.R_INPUT, color)
-                minHeight = Design.dp(this@MainActivity, 64)
+                minimumHeight = Design.dp(this@MainActivity, 64)
                 val pad = Design.dp(this@MainActivity, Design.SP_XS)
                 setPadding(pad, pad, pad, pad)
                 layoutParams = LinearLayout.LayoutParams(0,
@@ -1159,7 +1159,7 @@ class MainActivity : Activity() {
         if (fixLabel != null && fix != null) {
             row.addView(Design.chip(this, fixLabel) { fix() })
         }
-        row.minHeight = Design.dp(this, 48)
+        row.minimumHeight = Design.dp(this, 48)
         return row
     }
 
