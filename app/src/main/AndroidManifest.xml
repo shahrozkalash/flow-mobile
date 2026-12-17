@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FlowMobile v2: still NO uses-permission at all.
+     No INTERNET, no storage permission (clips come through the system
+     file picker), no POST_NOTIFICATIONS (stop alerts are toast + the
+     in-app status line; a notification is attempted best-effort only).
+     The one sensitive surface is the optional accessibility service,
+     restricted by its config XML to the official Google Flow app
+     package only. It acts only while a run is armed from MainActivity.
+     This app never sees or fills a Google password. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <!-- Official Google Flow app (Google Labs), if installed -->
+        <package android:name="com.google.android.apps.labs.whisk" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+    <application
+        android:label="FlowMobile"
+        android:allowBackup="false"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- Exported only as Android requires for accessibility services,
+             guarded by BIND_ACCESSIBILITY_SERVICE so only the system can
+             bind it. It has no intent surface for arming a run. -->
+        <service
+            android:name=".FlowAccessibilityService"
+            android:exported="true"
+            android:label="FlowMobile Auto"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+    </application>
+</manifest>
