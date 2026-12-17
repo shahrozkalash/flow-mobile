@@ -45,7 +45,12 @@ object AutoRun {
     const val VIDEO_MODE_WAIT_TIMEOUT_MS = 30_000L
     const val SUBMIT_SETTLE_MS = 10_000L
     const val LOADING_WAIT_TIMEOUT_MS = 60_000L
-    const val NEW_PROJECT_WAIT_TIMEOUT_MS = 60_000L
+    const val NEW_PROJECT_WAIT_TIMEOUT_MS = 20_000L
+    // No-progress watchdog (v0.6.2, Sheroz stuck-on-home test): any
+    // non-generating state unchanged this long stops visibly with
+    // diagnostics instead of sitting silent. Home wait is tighter.
+    const val NO_PROGRESS_TIMEOUT_MS = 30_000L
+    const val HOME_WAIT_TIMEOUT_MS = 20_000L
     const val SETTINGS_WAIT_TIMEOUT_MS = 60_000L
     const val SETTINGS_SETTLE_MS = 2_500L
     const val MAX_SETTINGS_VERIFICATIONS = 2
@@ -139,9 +144,18 @@ object AutoRun {
      * project via "+ New" (once per run) and must never tap the
      * Edit/Animate cards, an existing project card, or the banner OK.
      */
-    // Bare "new" removed: a badge on an old project card could match.
-    val NEW_PROJECT_LABELS = setOf("+ new")
+    // v0.6.2 root cause: ONLY "+ new" matched, but the real button's
+    // accessibility label is a variant (icon node separate from a
+    // "New" text node, "+New", or a "New project" description), so
+    // home was never recognised and the run sat silent. Variants are
+    // safe here because home cues + right-side region + exactly-one
+    // candidate are also required before any tap.
+    val NEW_PROJECT_LABELS = setOf(
+        "+ new", "new", "+new", "new project", "+ new project",
+        "create new project", "start new project", "create project"
+    )
     const val HOME_PROJECTS_LABEL = "projects"
+    val HOME_PROJECTS_LABELS = setOf("projects", "your projects", "my projects")
     const val HOME_TITLE_LABEL = "google flow"
     val NEVER_TAP_HOME_LABELS = setOf("edit video", "edit photo", "animate photo", "ok")
 
@@ -287,6 +301,11 @@ object AutoRun {
         // Explicit user choice to run inside the project Flow is
         // already in; otherwise a fresh + New project is required.
         var useCurrentProject: Boolean = false,
+        // No-progress watchdog state, persisted so a restart cannot
+        // reset the clock and sit silent again.
+        var watchKey: String = "",
+        var watchSinceAt: Long = 0L,
+        var homeSeenAt: Long = 0L,
         // User explicitly confirmed paying image credits if Flow's
         // Image-mode sheet shows > 0. Default false = stop instead.
         var imageCreditsConfirmed: Boolean = false,
@@ -371,11 +390,47 @@ object AutoRun {
      */
     fun isHomeScreen(labels: List<String>): Boolean {
         val normalized = labels.map { normalizeLabel(it) }
-        val hasProjects = HOME_PROJECTS_LABEL in normalized
-        val hasNew = normalized.any { it in NEW_PROJECT_LABELS }
+        val hasProjects = normalized.any { it in HOME_PROJECTS_LABELS }
         val hasHomeCue = HOME_TITLE_LABEL in normalized ||
             normalized.any { it in NEVER_TAP_HOME_LABELS && it != "ok" }
-        return hasProjects && hasNew && hasHomeCue
+        // Do NOT require a recognised +New label: if the button's
+        // label is an unknown variant, home must still be recognised
+        // so the run stops visibly with diagnostics (or taps the
+        // robust candidate search) instead of waiting silently.
+        return hasProjects && hasHomeCue
+    }
+
+    /** Watchdog: true when [key] has been unchanged past the limit. */
+    fun watchdogExpired(key: String, watchKey: String, watchSinceAt: Long,
+                        now: Long, timeoutMs: Long = NO_PROGRESS_TIMEOUT_MS): Boolean =
+        key.isNotBlank() && key == watchKey && watchSinceAt > 0L &&
+            now - watchSinceAt > timeoutMs
+
+    /**
+     * Arm-dialog summary that matches the toggles EXACTLY (v0.6.2:
+     * dialog said fresh-project while Use-current was ON).
+     */
+    fun armSummary(shotCount: Int, shotIndexes: List<Int>, aspect: String,
+                   continuityMode: Boolean, imageCreditsConfirmed: Boolean,
+                   useCurrentProject: Boolean): String {
+        val credits = shotCount * CREDITS_PER_SHOT
+        val projectLine = if (useCurrentProject)
+            "Use current project ON: if Flow is already inside a project, auto-run " +
+            "uses that project. If Flow is on its HOME screen, auto-run still taps " +
+            "+ New once for a fresh project (never an existing project card)."
+        else
+            "Use current project OFF: auto-run must start from Flow home and taps " +
+            "+ New once for a fresh project; it will not submit into an existing project."
+        val continuityLine = if (continuityMode)
+            "Continuity mode ON — image first, then animate. Image credits " +
+            (if (imageCreditsConfirmed) "ALLOWED by you (cost read from Flow's sheet first)."
+             else "NOT allowed: stops before a paid first-frame image.")
+        else "Continuity mode OFF — video-only from text, weaker continuity."
+        return "Shots this run: $shotCount (shots ${shotIndexes.joinToString(", ")})" +
+            (if (shotCount == 1) " — Test 1 shot." else ".") + "\n" +
+            "Video credits: up to $credits (max $MAX_CREDITS per run). $CREDIT_NOTE\n" +
+            "$projectLine\n$continuityLine\nAspect: $aspect (verified in Flow's sheet: " +
+            "Veo 3.1 - Lite, x1, header must say 10 AI credits; Omni never selected)."
     }
 
     fun isImageModelLabel(raw: CharSequence?): Boolean {
@@ -692,6 +747,9 @@ object AutoRun {
                 continuityMode = j.optBoolean("continuityMode", true),
                 imageCreditsSpent = j.optInt("imageCreditsSpent", 0),
                 useCurrentProject = j.optBoolean("useCurrentProject", false),
+                watchKey = j.optString("watchKey", ""),
+                watchSinceAt = j.optLong("watchSinceAt", 0L),
+                homeSeenAt = j.optLong("homeSeenAt", 0L),
                 imageCreditsConfirmed = j.optBoolean("imageCreditsConfirmed", false),
                 shots = shots
             )
@@ -746,6 +804,8 @@ object AutoRun {
                 put("continuityMode", q.continuityMode)
                 put("imageCreditsSpent", q.imageCreditsSpent)
                 put("useCurrentProject", q.useCurrentProject)
+                put("watchKey", q.watchKey); put("watchSinceAt", q.watchSinceAt)
+                put("homeSeenAt", q.homeSeenAt)
                 put("imageCreditsConfirmed", q.imageCreditsConfirmed)
                 put("shots", JSONArray().apply {
                     q.shots.forEach { s ->
@@ -850,8 +910,14 @@ object AutoRun {
             pos = 0, phase = PHASE_WAIT_FOR_PROMPT, phaseStartedAt = now,
             lastAction = "Armed by you: ${shots.size} shot(s), up to ${shots.size * CREDITS_PER_SHOT} video credits, " +
                 "aspect $aspect, continuity mode ${if (continuityMode) "ON (image first, then animate)" else "OFF (video only)"}. " +
-                "$CREDIT_NOTE $IMAGE_CREDIT_NOTE Auto mode will start a fresh project with + New if Flow is " +
-                "on its home screen (once per run, never an existing project), tap Create to open the " +
+                "$CREDIT_NOTE $IMAGE_CREDIT_NOTE " +
+                (if (useCurrentProject)
+                    "Use current project ON: inside a project it uses that project; " +
+                    "on Flow home it still taps + New once for a fresh project. "
+                 else
+                    "Use current project OFF: starts from Flow home with + New once " +
+                    "for a fresh project, never an existing project. ") +
+                "Then tap Create to open the " +
                 "composer if needed, switch Image to Video mode, verify settings in Flow's sheet " +
                 "(Veo 3.1 - Lite, x1, aspect $aspect, header must say 10 AI credits; Omni is never " +
                 "selected), then fill and submit each shot.",

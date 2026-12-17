@@ -41,7 +41,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * FlowMobile v0.6.1 — clip joining + gallery save (see README).
+ * FlowMobile v0.6.2 — clip joining + gallery save (see README).
  * Five bottom-nav screens: Home / Script / Shots / Auto / More.
  * More hosts the Clips/Join studio: import up to 5 downloaded clips,
  * reorder, join losslessly into one MP4, save to Movies/FlowMobile.
@@ -85,6 +85,8 @@ class MainActivity : Activity() {
     private lateinit var continuityCheck: Switch
     private lateinit var imageCreditsCheck: Switch
     private lateinit var currentProjectCheck: Switch
+    private var armShotCount = 1
+    private val armShotChips = mutableListOf<TextView>()
     private lateinit var autoChecklistBox: LinearLayout
     private lateinit var autoStatusView: TextView
 
@@ -161,6 +163,7 @@ class MainActivity : Activity() {
         const val STATE_CONTINUITY = "ui_continuity"
         const val STATE_IMAGE_CREDITS = "ui_image_credits"
         const val STATE_CURRENT_PROJECT = "ui_current_project"
+        const val STATE_ARM_SHOTS = "ui_arm_shots"
         const val STATE_EXPANDED = "ui_expanded_shots"
     }
 
@@ -260,6 +263,8 @@ class MainActivity : Activity() {
                 savedInstanceState.getBoolean(STATE_IMAGE_CREDITS, false)
             currentProjectCheck.isChecked =
                 savedInstanceState.getBoolean(STATE_CURRENT_PROJECT, false)
+            armShotCount = savedInstanceState.getInt(STATE_ARM_SHOTS, 1).coerceIn(1, 5)
+            updateArmShotChips()
             savedInstanceState.getIntArray(STATE_EXPANDED)?.let {
                 expandedShots.clear(); expandedShots.addAll(it.toList())
             }
@@ -285,6 +290,7 @@ class MainActivity : Activity() {
             outState.putBoolean(STATE_CONTINUITY, continuityCheck.isChecked)
             outState.putBoolean(STATE_IMAGE_CREDITS, imageCreditsCheck.isChecked)
             outState.putBoolean(STATE_CURRENT_PROJECT, currentProjectCheck.isChecked)
+            outState.putInt(STATE_ARM_SHOTS, armShotCount)
         }
         outState.putIntArray(STATE_EXPANDED, expandedShots.toIntArray())
     }
@@ -1121,11 +1127,30 @@ class MainActivity : Activity() {
         options.addView(Design.spacer(this, Design.SP_M))
         val (projectRow, projectSw) = toggleRow(
             "Use current project",
-            "If OFF, auto-run must start from Flow home and taps + New " +
-                "for a fresh project; it will not submit into an " +
-                "existing project.", false)
+            "ON only matters inside a project: auto-run uses that project. " +
+                "On Flow home it still taps + New once for a fresh project. " +
+                "OFF: must start from Flow home, never an existing project.", false)
         currentProjectCheck = projectSw
         options.addView(projectRow)
+        options.addView(Design.spacer(this, Design.SP_M))
+        options.addView(Design.divider(this))
+        options.addView(Design.spacer(this, Design.SP_M))
+        options.addView(Design.body(this,
+            "Shots this run — Test 1 shot first (10 credits), then arm more. " +
+            "Default is 1 so a test never arms all 5 shots / 50 credits."))
+        options.addView(Design.spacer(this, Design.SP_S))
+        val shotRow = Design.row(this)
+        armShotChips.clear()
+        for (n in 1..5) {
+            val chip = Design.chip(this, if (n == 1) "Test 1 shot" else "$n shots",
+                selected = n == armShotCount) {
+                armShotCount = n; updateArmShotChips()
+            }
+            armShotChips.add(chip)
+            shotRow.addView(chip)
+            shotRow.addView(Design.spacer(this, Design.SP_S))
+        }
+        options.addView(shotRow)
         col.addView(options)
         col.addView(Design.spacer(this, Design.SP_L))
 
@@ -1358,7 +1383,7 @@ class MainActivity : Activity() {
         val aboutCard = Design.card(this)
         aboutCard.addView(Design.keyValue(this, "App", "FlowMobile"))
         aboutCard.addView(Design.spacer(this, Design.SP_S))
-        aboutCard.addView(Design.keyValue(this, "Version", "0.6.1"))
+        aboutCard.addView(Design.keyValue(this, "Version", "0.6.2"))
         aboutCard.addView(Design.spacer(this, Design.SP_S))
         aboutCard.addView(Design.keyValue(this, "Design",
             "Film-studio dark · silver · electric blue"))
@@ -1498,6 +1523,16 @@ class MainActivity : Activity() {
         renderAutoChecklist()
     }
 
+    private fun updateArmShotChips() {
+        armShotChips.forEachIndexed { i, chip ->
+            val selected = (i + 1) == armShotCount
+            chip.background = Design.pillBg(this,
+                if (selected) Design.ACCENT else Design.RAISED,
+                if (selected) null else Design.STROKE)
+            chip.setTextColor(if (selected) Design.WHITE else Design.SILVER)
+        }
+    }
+
     private fun confirmAutoRun() {
         clearError()
         val p = project
@@ -1513,7 +1548,7 @@ class MainActivity : Activity() {
         }
         val remaining = p.shots.filter {
             it.status != ShotPlan.STATUS_GENERATED && it.status != ShotPlan.STATUS_DOWNLOADED
-        }
+        }.take(armShotCount.coerceIn(1, 5))
         if (remaining.isEmpty()) {
             showError("All shots are already generated/downloaded. Nothing for auto-run to do.")
             return
@@ -1530,7 +1565,6 @@ class MainActivity : Activity() {
                 "Then come back and run the self-test.")
             return
         }
-        val credits = remaining.size * AutoRun.CREDITS_PER_SHOT
         val alreadySubmitted = AutoRun.previouslySubmitted(
             this, remaining.map { Triple(it.index, it.videoPrompt, it.imagePrompt) },
             continuityCheck.isChecked)
@@ -1541,9 +1575,9 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("Arm auto-run?")
             .setMessage(
-                "FlowMobile will start a fresh project with + New if Flow is on its home screen " +
-                "(once per run, never an existing project) and open the composer (Create) itself " +
-                "inside the Google Flow app.\n\n" +
+                AutoRun.armSummary(remaining.size, remaining.map { it.index }, p.aspect,
+                    continuityCheck.isChecked, imageCreditsCheck.isChecked,
+                    currentProjectCheck.isChecked) + "\n\n" +
                 (if (continuityCheck.isChecked)
                     "Continuity mode ON — Phase A: generate each shot's first-frame image in Image " +
                     "mode (Nano Banana). Image cost is unknown until Flow's settings sheet is read; " +
@@ -1562,9 +1596,7 @@ class MainActivity : Activity() {
                     "credits — Omni 1.2 Flash at 24 is never selected) before each submit. " +
                     "Continuity will be weaker (text-only).\n\n") +
                 resubmitWarning +
-                "Shots: ${remaining.size} (shots ${remaining.joinToString(", ") { it.index.toString() }})\n" +
-                "Video credits: up to $credits (max ${AutoRun.MAX_CREDITS} per run, one submit tap per stage, " +
-                "no retries). ${AutoRun.CREDIT_NOTE}\n" +
+                "One submit tap per stage, no retries.\n" +
                 "Expiry: auto-run disarms itself after 60 minutes, or instantly with STOP AUTO-RUN.\n\n" +
                 "Account risk, plain words: automating Flow may break Google's terms and could restrict " +
                 "the Google account signed into Flow. Use an account you can afford to lose — " +
@@ -1587,7 +1619,7 @@ class MainActivity : Activity() {
         syncEditors()
         val remaining = p.shots.filter {
             it.status != ShotPlan.STATUS_GENERATED && it.status != ShotPlan.STATUS_DOWNLOADED
-        }
+        }.take(armShotCount.coerceIn(1, 5))
         if (remaining.isEmpty()) {
             showError("All shots are already generated/downloaded. Nothing to arm.")
             return

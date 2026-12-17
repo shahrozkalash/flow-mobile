@@ -1,6 +1,6 @@
-# FlowMobile (working title) — v0.6.1
+# FlowMobile (working title) — v0.6.2
 
-v0.6.1 = joining hardening (Sheroz: clips must not crash the app
+v0.6.2 = stuck-on-Flow-home auto fix (robust +New, watchdog, Test 1 shot); v0.6.1 was joining hardening (Sheroz: clips must not crash the app
 and must not be crushed): bounded streaming buffer with sample cap,
 free-space gate before join/save, .part temp file renamed only after
 post-join verification (duration/resolution/rotation/fps/bytes read

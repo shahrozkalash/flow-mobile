@@ -283,6 +283,28 @@ class FlowAccessibilityService : AccessibilityService() {
                     AutoRun.save(this, q)
                 }
 
+                // No-progress watchdog (v0.6.2): never sit silent.
+                // Generating/loading/result/pacing are legit waits
+                // with their own timeouts; everything else unchanged
+                // for 30s stops visibly with state + labels seen.
+                val watchKey = "${q.phase}|${q.pos}|${shot.stage}|${q.settingsStep}|${q.lastAction}"
+                if (q.watchKey != watchKey) {
+                    q.watchKey = watchKey; q.watchSinceAt = now
+                    AutoRun.save(this, q)
+                } else if (q.phase != AutoRun.PHASE_WAIT_RESULT &&
+                    !AutoRun.isGenerating(labels, activePrompt(shot)) &&
+                    AutoRun.watchdogExpired(watchKey, q.watchKey, q.watchSinceAt, now)
+                ) {
+                    q.diagLabels = diagnosticLabels(nodes)
+                    AutoRun.save(this, q)
+                    stopRun("Stopped: no progress for over " +
+                        "${AutoRun.NO_PROGRESS_TIMEOUT_MS / 1000L}s in state ${q.phase} " +
+                        "(shot ${shot.index}, stage ${shot.stage}). Last step: ${q.lastAction} " +
+                        "Nothing more was tapped. Screenshot Live Status in FlowMobile " +
+                        "(buttons seen are listed there) and send it to Spark.")
+                    return
+                }
+
                 // Failed-card baseline, captured on project/home screens
                 // before submit, so a pre-existing failed card is ignored.
                 captureFailedBaseline(q, shot, labels)
@@ -342,6 +364,110 @@ class FlowAccessibilityService : AccessibilityService() {
     private fun activePrompt(shot: AutoRun.AutoShot): String =
         if (shot.stage == AutoRun.STAGE_IMAGE_PENDING) shot.imagePrompt else shot.prompt
 
+    /** Flow home: tap + New once (any toggle), or stop visibly. */
+    private fun handleFlowHome(
+        q: AutoRun.Queue, shot: AutoRun.AutoShot,
+        nodes: List<AccessibilityNodeInfo>, now: Long
+    ) {
+        if (q.homeSeenAt == 0L) q.homeSeenAt = now
+        if (q.pos > 0 || shot.tapped || shot.imageTapped) {
+            q.diagLabels = diagnosticLabels(nodes)
+            AutoRun.save(this, q)
+            stopRun("Stopped: Flow returned to its home screen mid-run (shot " +
+                "${shot.index}), so auto mode will not start another project or " +
+                "open an existing one. Check Flow by hand, then re-arm.")
+            return
+        }
+        if (q.newProjectTapped) {
+            q.lastAction = "Seen Flow home after tapping + New; waiting for Flow to " +
+                "leave home (Loading, then project screen with Create)."
+            AutoRun.save(this, q)
+            if (now - q.newProjectTapAt > AutoRun.HOME_WAIT_TIMEOUT_MS) {
+                q.diagLabels = diagnosticLabels(nodes)
+                AutoRun.save(this, q)
+                stopRun("Stopped: tapped + New once but Flow stayed on its home " +
+                    "screen for over ${AutoRun.HOME_WAIT_TIMEOUT_MS / 1000L}s, so shot " +
+                    "${shot.index} was never filled or submitted. Auto mode will not " +
+                    "tap + New again or open an existing project. Tap + New by hand " +
+                    "in Flow, then re-arm. Screenshot Live Status for Spark.")
+            }
+            return
+        }
+        q.lastAction = "Seen Flow home (Projects screen). Looking for the + New " +
+            "button to start a fresh project" +
+            (if (q.useCurrentProject)
+                " (Use current project is ON, but on home there is no current " +
+                "project, so + New is still tapped)." else ".")
+        AutoRun.save(this, q)
+        val newCandidates = newProjectCandidates(nodes)
+        if (newCandidates.size != 1) {
+            q.diagLabels = diagnosticLabels(nodes)
+            AutoRun.save(this, q)
+            stopRun("Stopped: Flow is on its home screen but the + New button is " +
+                "not uniquely identifiable (${newCandidates.size} candidate(s) on " +
+                "the right side of the Projects row), so auto mode will not guess " +
+                "and will not open an existing project. Buttons seen are listed in " +
+                "Live Status — screenshot it for Spark. Tap + New by hand in Flow, " +
+                "then re-arm. Nothing was tapped.")
+            return
+        }
+        // Persist before the tap: once per RUN, never per shot.
+        q.newProjectTapped = true
+        q.newProjectTapAt = now
+        q.lastAction = "Seen Flow home; tapping + New once to start a fresh " +
+            "project for this film (never an existing project, never Edit/Animate cards)."
+        AutoRun.save(this, q)
+        if (!tapNode(newCandidates.first())) {
+            stopRun("Stopped: the + New tap did not land, so no fresh project was " +
+                "started. Auto mode will not retry it or open an existing project. " +
+                "Tap + New by hand in Flow, then re-arm. Nothing was submitted.")
+        }
+    }
+
+    /**
+     * Robust +New candidates: text OR contentDescription variants,
+     * icon+text combined children ("+" icon beside "New"), bounded
+     * to the right side of the screen (Projects row), button-sized,
+     * de-duplicated; stacked same-bounds = ambiguous, removed.
+     */
+    private fun newProjectCandidates(
+        nodes: List<AccessibilityNodeInfo>
+    ): List<AccessibilityNodeInfo> {
+        val byBounds = linkedMapOf<String, AccessibilityNodeInfo>()
+        val stacked = mutableSetOf<String>()
+        for (n in nodes) {
+            if (!n.isVisibleToUser || !n.isEnabled || n.isEditable || n.isPassword) continue
+            val own = listOfNotNull(n.text?.toString(), n.contentDescription?.toString())
+            val childLabels = (0 until n.childCount).mapNotNull { i ->
+                val c = n.getChild(i) ?: return@mapNotNull null
+                listOfNotNull(c.text?.toString(), c.contentDescription?.toString())
+                    .firstOrNull { it.isNotBlank() }
+            }
+            val combined = (own + childLabels).joinToString(" ")
+            val labelsToCheck = own + combined
+            if (labelsToCheck.none { AutoRun.isNewProjectLabel(it) }) continue
+            if (labelsToCheck.any { AutoRun.isNeverTapHomeLabel(it) }) continue
+            val clickNode = when {
+                n.isClickable -> n
+                n.parent?.isClickable == true && n.parent?.isEnabled == true -> n.parent
+                else -> null
+            } ?: continue
+            val bounds = boundsOf(clickNode)
+            if (bounds.isEmpty) continue
+            // Right side of the Projects row, button-sized only: an
+            // old project card named "New" on the left never qualifies.
+            if (bounds.centerX() < screenWidth() * 45 / 100) continue
+            if (bounds.width() > screenWidth() * 50 / 100 ||
+                bounds.height() > screenHeight() * 15 / 100) continue
+            val key = "${bounds.left},${bounds.top},${bounds.right},${bounds.bottom}"
+            val existing = byBounds[key]
+            if (existing != null && existing !== clickNode) stacked.add(key)
+            else if (existing == null) byBounds[key] = clickNode
+        }
+        stacked.forEach { byBounds.remove(it) }
+        return byBounds.values.toList()
+    }
+
     private fun waitForPrompt(
         q: AutoRun.Queue, shot: AutoRun.AutoShot,
         nodes: List<AccessibilityNodeInfo>, labels: List<String>, now: Long
@@ -385,54 +511,21 @@ class FlowAccessibilityService : AccessibilityService() {
             return
         }
 
+        // Flow HOME first, before any editable check (home can carry
+        // a search box; v0.6.2 stuck because home sat behind the
+        // no-editables branch and its label match was too narrow).
+        // + New is tapped regardless of Use-current-project: that
+        // toggle only means "don't force fresh when already inside
+        // a project" — on home there is no current project to use.
+        if (AutoRun.isHomeScreen(labels)) {
+            handleFlowHome(q, shot, nodes, now)
+            return
+        }
+
         val editables = nodes.filter {
             it.isVisibleToUser && it.isEditable && !it.isPassword && it.isEnabled
         }
         if (editables.isEmpty()) {
-            // Flow HOME screen (no composer, no Create pill): start a
-            // FRESH project for this film via "+ New", once per run.
-            // Never Edit video/Edit photo/Animate photo, never an
-            // existing project card (shots must not mix into an old
-            // project), never the banner OK (it does not block + New).
-            if (AutoRun.isHomeScreen(labels)) {
-                if (q.newProjectTapped) {
-                    q.lastAction = "Started a fresh project with + New; waiting for Flow to leave " +
-                        "the home screen (Loading, then the project screen with Create)."
-                    AutoRun.save(this, q)
-                    if (now - q.newProjectTapAt > AutoRun.NEW_PROJECT_WAIT_TIMEOUT_MS) {
-                        q.diagLabels = diagnosticLabels(nodes)
-                        AutoRun.save(this, q)
-                        stopRun("Stopped: tapped + New once but Flow stayed on the home screen for over " +
-                            "${AutoRun.NEW_PROJECT_WAIT_TIMEOUT_MS / 1000L}s, so shot ${shot.index} was " +
-                            "never filled or submitted. Auto mode will not tap + New again or open an " +
-                            "existing project. Start a new project by hand in Flow, then re-arm.")
-                    }
-                    return
-                }
-                val newCandidates = exactLabelCandidates(nodes) { AutoRun.isNewProjectLabel(it) }
-                    .filter { !AutoRun.isNeverTapHomeLabel(nodeLabel(it)) }
-                if (newCandidates.size != 1) {
-                    q.diagLabels = diagnosticLabels(nodes)
-                    AutoRun.save(this, q)
-                    stopRun("Stopped: Flow is on its home screen but the + New button is not uniquely " +
-                        "identifiable (${newCandidates.size} candidate(s)), so auto mode will not guess " +
-                        "and will not open an existing project. Tap + New by hand in Flow, then re-arm. " +
-                        "Nothing was tapped.")
-                    return
-                }
-                // Persist before the tap: once per RUN, never per shot.
-                q.newProjectTapped = true
-                q.newProjectTapAt = now
-                q.lastAction = "Flow is on its home screen; tapping + New once to start a fresh " +
-                    "project for this film (never an existing project, never Edit/Animate cards)."
-                AutoRun.save(this, q)
-                if (!tapNode(newCandidates.first())) {
-                    stopRun("Stopped: the + New tap did not land, so no fresh project was started. " +
-                        "Auto mode will not retry it or open an existing project. Tap + New by hand " +
-                        "in Flow, then re-arm. Nothing was submitted.")
-                }
-                return
-            }
             // Project screen: exact "Create" pill opens the composer.
             // Navigation only, max once per shot, denylist already checked.
             val createNav = exactLabelCandidates(nodes) { AutoRun.isCreateNavLabel(it) }

@@ -92,9 +92,9 @@ check("config flagReportViewIds", "flagReportViewIds" in config)
 check("config flagRetrieveInteractiveWindows (keyboard-open layout)",
       "flagRetrieveInteractiveWindows" in config)
 check("service finds Flow window under keyboard", "flowRoot()" in svc and "windows.firstNotNullOfOrNull" in svc)
-check("version 0.6.1 / versionCode 12",
-      'versionName = "0.6.1"' in (ROOT / "app/build.gradle.kts").read_text()
-      and "versionCode = 12" in (ROOT / "app/build.gradle.kts").read_text())
+check("version 0.6.2 / versionCode 13",
+      'versionName = "0.6.2"' in (ROOT / "app/build.gradle.kts").read_text()
+      and "versionCode = 13" in (ROOT / "app/build.gradle.kts").read_text())
 check("service guarded by BIND_ACCESSIBILITY_SERVICE",
       'android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"' in manifest)
 check("only launcher + accessibility service exported, no receiver",
@@ -151,7 +151,7 @@ check("heartbeat alive check, not just toggle",
       "heartbeatAgeMs" in auto and "HEARTBEAT_FRESH_MS = 60_000L" in auto
       and "AutoRun.heartbeat(this)" in svc)
 check("arm dialog names credits + account risk",
-      "Account risk, plain words" in main and "up to $credits" in main
+      "Account risk, plain words" in main and "up to $credits" in auto
       and "never your main or training accounts" in main)
 check("visible STOP disarms instantly",
       "STOP AUTO-RUN" in main and "AutoRun.disarm(" in main)
@@ -235,7 +235,7 @@ check("selected Video tab never re-tapped (findVideoTab only when unconfirmed)",
 check("home screen cues: Projects + New + title/Edit card",
       "isHomeScreen" in auto and 'HOME_PROJECTS_LABEL = "projects"' in auto
       and 'HOME_TITLE_LABEL = "google flow"' in auto
-      and 'NEW_PROJECT_LABELS = setOf("+ new")' in auto)
+      and 'NEW_PROJECT_LABELS = setOf(' in auto and ' "+ new", "new", "+new"' in auto)
 check("+ New once per RUN, persisted before tap",
       "newProjectTapped" in auto
       and svc.index("q.newProjectTapped = true") < svc.index("tapNode(newCandidates.first())")
@@ -257,8 +257,31 @@ check("home handled before Create nav in waitForPrompt",
 check("generating video card play icon + percent still in progress",
       "isGenerating" in auto and "play icon" in svc)
 check("arm dialog names fresh project + Veo credit note",
-      "start a fresh project with + New" in main and "never an existing project" in main
+      "AutoRun.armSummary" in main and "never an existing project" in auto
       and "verifies Veo 3.1 - Lite + x1 + 10 credits" in main)
+# --- v0.6.2 stuck-on-home fix (Sheroz first Oppo auto test) ---
+check("home recognised without recognised +New label (no silent wait)",
+      "Do NOT require a recognised +New label" in auto
+      and "hasProjects && hasHomeCue" in auto)
+check("home handled before editables, regardless of use-current toggle",
+      svc.index("handleFlowHome(q, shot, nodes, now)") < svc.index("val editables = nodes.filter")
+      and "regardless of Use-current-project" in svc)
+check("+New robust candidates: text/CD/combined, right-side region",
+      "newProjectCandidates" in svc and "childLabels" in svc
+      and "screenWidth() * 45 / 100" in svc)
+check("no-progress watchdog 30s + home wait 20s, visible stop with diag",
+      "NO_PROGRESS_TIMEOUT_MS = 30_000L" in auto
+      and "HOME_WAIT_TIMEOUT_MS = 20_000L" in auto
+      and "no progress for over" in svc and "watchdogExpired" in svc)
+check("Test 1 shot selector default 1, arm takes selected count",
+      "private var armShotCount = 1" in main and '"Test 1 shot"' in main
+      and main.count(".take(armShotCount.coerceIn(1, 5))") == 2)
+check("arm summary matches toggles exactly",
+      "fun armSummary" in auto and "Use current project ON" in auto
+      and "Use current project OFF" in auto and "Test 1 shot" in auto)
+check("live status step updates: seen home / tapping New / loading",
+      "Seen Flow home" in svc and "tapping + New once" in svc
+      and "Flow is loading" in svc)
 
 # --- v0.2.3 settings-sheet + failed/refunded calibration audit ---
 check("settings phase + steps persisted",
@@ -473,7 +496,8 @@ check("gesture/back only when Flow active window",
 check("wrong-project guard + use current project opt-in",
       "useCurrentProject" in auto and "use current project" in main.lower()
       and "will not submit" in svc and "into an existing project" in svc)
-check("bare New label removed", 'setOf("+ new")' in auto)
+check("bare New only with home cues + right-region + exactly-one guards",
+      '"new"' in auto and "screenWidth() * 45 / 100" in svc and "newCandidates.size != 1" in svc)
 check("deny exempts all shot prompts, no raw label in stop reason",
       "allPrompts" in svc and 'is on screen (\"' not in auto)
 check("sustained-gone completion for image/download branches",
