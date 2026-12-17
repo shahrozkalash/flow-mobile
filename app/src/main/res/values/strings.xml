@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_description">FlowMobile Auto taps Create, the Video tab, and the submit arrow inside the Google Flow app only, and only after you arm a run in FlowMobile. It stops by itself on sign-in, captcha, payment, permission, or error screens, and never taps in any other app.</string>
+</resources>
