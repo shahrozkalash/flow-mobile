@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- FlowMobile v2: still NO uses-permission at all.
+<!-- FlowMobile v0.6.0: still NO uses-permission at all.
      No INTERNET, no storage permission (clips come through the system
-     file picker), no POST_NOTIFICATIONS (stop alerts are toast + the
-     in-app status line; a notification is attempted best-effort only).
+     file picker; the joined film saves to the gallery via MediaStore
+     on API 29+, which needs no permission), no POST_NOTIFICATIONS
+     (stop alerts are toast + the in-app status line; a notification
+     is attempted best-effort only).
      The one sensitive surface is the optional accessibility service,
      restricted by its config XML to the official Google Flow app
      package only. It acts only while a run is armed from MainActivity.
@@ -43,5 +45,13 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+        <!-- Serves only FlowMobile's own joined-film files for
+             Share/Open. NOT exported: other apps read a film only
+             via a per-intent URI grant from MainActivity. -->
+        <provider
+            android:name=".JoinedFilmProvider"
+            android:authorities="com.sheroz.flowmobile.filmprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>
