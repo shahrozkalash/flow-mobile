@@ -313,6 +313,13 @@ object AutoRun {
         // User explicitly confirmed paying image credits if Flow's
         // Image-mode sheet shows > 0. Default false = stop instead.
         var imageCreditsConfirmed: Boolean = false,
+        // v0.6.5 sheet-close ladder (Back -> composer row toggle ->
+        // swipe down), persisted before each attempt with a settle
+        // grace after every attempt. Reset when sheet verified gone.
+        var sheetCloseAttempts: Int = 0,
+        var sheetCloseLastAt: Long = 0L,
+        // Last 5 steps with clock times, for self-diagnosing stops.
+        var stepTrace: String = "",
         val shots: MutableList<AutoShot> = mutableListOf()
     ) {
         val currentShot: AutoShot? get() = shots.getOrNull(pos)
@@ -338,6 +345,7 @@ object AutoRun {
         )
         t = t.map { confusables[it.lowercaseChar()] ?: it }.joinToString("")
         return t.trim().lowercase()
+            .replace("\u00D7", "x").replace("\u2715", "x")
             .replace(Regex("[-_/]"), " ")
             .replace("'", "").replace("\u2019", "")
             .replace(Regex("\\s+"), " ")
@@ -439,6 +447,47 @@ object AutoRun {
             " model ${modelCenter * 100 / screenH}%, row ${rowY * 100 / screenH}%," +
             " cell ${index + 1}/$cells at ${x * 100 / screenW}% width"
         return SheetTapPoint(x, rowY, diag)
+    }
+
+    // v0.6.5 measured screen-fraction fallback (Sheroz 720x1600
+    // frames, 17 Dec): header centre 69.8%H, aspect row centre
+    // 75.7%H, count row 83.3%H, model row 90.2%H, composer model
+    // row 60.6%H. Used ONLY when anchor geometry is unavailable but
+    // header+token+model proof already passed, so aspect geometry
+    // uncertainty alone never dead-stops a correctly-set sheet.
+    fun sheetSegmentPointMeasured(
+        screenW: Int, screenH: Int, cells: Int, index: Int, row: Int
+    ): SheetTapPoint? {
+        if (screenW <= 0 || screenH <= 0) return null
+        if (cells !in 2..5 || index !in 0 until cells) return null
+        if (row != SHEET_ROW_ASPECT && row != SHEET_ROW_COUNT) return null
+        val rowY = screenH * (if (row == SHEET_ROW_ASPECT) 757 else 833) / 1000
+        val left = screenW * 4 / 100
+        val right = screenW * 96 / 100
+        val x = left + (right - left) * (2 * index + 1) / (2 * cells)
+        return SheetTapPoint(x, rowY,
+            "sheet geometry measured-fallback: row ${rowY * 100 / screenH}%," +
+                " cell ${index + 1}/$cells at ${x * 100 / screenW}% width")
+    }
+
+    /** Sheet-close ladder order; null = all methods exhausted. */
+    val SHEET_CLOSE_METHODS = listOf("back", "composer-row", "swipe-down")
+    fun nextSheetCloseMethod(attempts: Int): String? =
+        SHEET_CLOSE_METHODS.getOrNull(attempts)
+
+    /** Append one timestamped step, keep last 5 lines. */
+    fun appendStepTrace(trace: String, clock: String, step: String): String {
+        val line = "$clock $step".take(180)
+        val lines = (trace.lines().filter { it.isNotBlank() } + line)
+        return lines.takeLast(5).joinToString("\n")
+    }
+
+    /** Short exact stop reason for the toast (never generic). */
+    fun shortStopReason(reason: String): String {
+        val clean = reason.replace(Regex("\\s+"), " ").trim()
+            .removePrefix("Stopped: ").removePrefix("Stopped ")
+        val first = clean.substringBefore(". ").trim()
+        return ("FlowMobile stopped: " + first).take(160)
     }
 
     fun aspectTokens(labels: List<String>): Set<String> =
@@ -732,6 +781,8 @@ object AutoRun {
             q.phase !in phases -> "unknown phase"
             q.imageCreditsSpent !in 0..MAX_IMAGE_CREDITS_PER_RUN -> "image ledger invalid"
             q.settingsVerifyCount !in 0..MAX_SETTINGS_VERIFICATIONS -> "settings count invalid"
+            q.sheetCloseAttempts !in 0..SHEET_CLOSE_METHODS.size -> "sheet close attempts invalid"
+            q.stepTrace.length > 1200 -> "step trace oversized"
             q.settingsVerified && !(q.settingsHeaderVerified && q.settingsAspectVerified) ->
                 "settings verified flags inconsistent"
             q.shots.any { (it.stage == STAGE_VIDEO_DONE || it.stage == STAGE_FAILED) && !it.tapped } ->
@@ -874,6 +925,9 @@ object AutoRun {
                 watchSinceAt = j.optLong("watchSinceAt", 0L),
                 homeSeenAt = j.optLong("homeSeenAt", 0L),
                 imageCreditsConfirmed = j.optBoolean("imageCreditsConfirmed", false),
+                sheetCloseAttempts = j.optInt("sheetCloseAttempts", 0),
+                sheetCloseLastAt = j.optLong("sheetCloseLastAt", 0L),
+                stepTrace = j.optString("stepTrace", ""),
                 shots = shots
             )
             validateLoaded(loadedQueue)
@@ -930,6 +984,9 @@ object AutoRun {
                 put("watchKey", q.watchKey); put("watchSinceAt", q.watchSinceAt)
                 put("homeSeenAt", q.homeSeenAt)
                 put("imageCreditsConfirmed", q.imageCreditsConfirmed)
+                put("sheetCloseAttempts", q.sheetCloseAttempts)
+                put("sheetCloseLastAt", q.sheetCloseLastAt)
+                put("stepTrace", q.stepTrace)
                 put("shots", JSONArray().apply {
                     q.shots.forEach { s ->
                         put(JSONObject().apply {
@@ -1150,6 +1207,9 @@ object AutoRun {
                 .append(IMAGE_CREDIT_NOTE)
             if (q.lastAction.isNotBlank()) append("\nLast action: ").append(q.lastAction)
             if (q.stopReason.isNotBlank()) append("\nLast stop reason: ").append(q.stopReason)
+            if (q.stepTrace.isNotBlank()) {
+                append("\nStep trace (last 5):\n").append(q.stepTrace)
+            }
             if (q.diagLabels.isNotBlank()) {
                 append("\nButtons seen on Flow screen (for calibration, local only): ").append(q.diagLabels)
             }

@@ -121,4 +121,51 @@ class AutoRunTest {
         assertNull(AutoRun.sheetSegmentPoint(1080, 2400,
             1380, 1420, 1880, 1920, 1, 0, AutoRun.SHEET_ROW_COUNT))
     }
+
+    @Test fun preOpenSheetExactLabelsVerify() {
+        // Sheroz v0.6.4 pre-open sheet, exact exposed labels.
+        val labels = listOf("nano banana 3 x1", "generating will use",
+            "0 ai credits", "nano banana 3", "image",
+            "what do you want to make?")
+        assertTrue(AutoRun.isSettingsSheetPresent(labels, "robot prompt"))
+        assertEquals(0, AutoRun.parseSettingsHeaderCredits(labels, "robot prompt"))
+        assertEquals(1, AutoRun.combinedCountProof(labels))
+        // Multiplication-sign variant also proves x1.
+        assertEquals(1, AutoRun.combinedCountProof(
+            listOf("Nano Banana 3 \u00D71", "generating will use",
+                "0 ai credits")))
+    }
+
+    @Test fun measuredGeometryMatchesSherozFrames() {
+        // 720x1600 measured: aspect row centre ~1212, count ~1333,
+        // 9:16 cell x span 576..691.
+        val a = AutoRun.sheetSegmentPointMeasured(720, 1600, 5, 4,
+            AutoRun.SHEET_ROW_ASPECT)!!
+        assertTrue(a.y in 1190..1240)
+        assertTrue(a.x in 576..691)
+        val c = AutoRun.sheetSegmentPointMeasured(720, 1600, 4, 0,
+            AutoRun.SHEET_ROW_COUNT)!!
+        assertTrue(c.y in 1310..1360)
+        assertNull(AutoRun.sheetSegmentPointMeasured(720, 1600, 5, 5,
+            AutoRun.SHEET_ROW_ASPECT))
+    }
+
+    @Test fun sheetCloseLadderAndTraceAndToast() {
+        assertEquals("back", AutoRun.nextSheetCloseMethod(0))
+        assertEquals("composer-row", AutoRun.nextSheetCloseMethod(1))
+        assertEquals("swipe-down", AutoRun.nextSheetCloseMethod(2))
+        assertNull(AutoRun.nextSheetCloseMethod(3))
+        var trace = ""
+        for (i in 1..7) trace = AutoRun.appendStepTrace(trace,
+            "21:0$i:00", "step $i")
+        assertEquals(5, trace.lines().size)
+        assertTrue(trace.contains("step 7"))
+        assertTrue(!trace.contains("step 2"))
+        val toast = AutoRun.shortStopReason(
+            "Stopped: the image settings sheet is still open after " +
+            "Back, composer-row tap and swipe-down, so shot 1 was " +
+            "not filled. Close it by hand.")
+        assertTrue(toast.startsWith("FlowMobile stopped: the image"))
+        assertTrue(toast.length <= 160)
+    }
 }

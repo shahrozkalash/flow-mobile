@@ -92,9 +92,9 @@ check("config flagReportViewIds", "flagReportViewIds" in config)
 check("config flagRetrieveInteractiveWindows (keyboard-open layout)",
       "flagRetrieveInteractiveWindows" in config)
 check("service finds Flow window under keyboard", "flowRoot()" in svc and "windows.firstNotNullOfOrNull" in svc)
-check("version 0.6.4 / versionCode 15",
-      'versionName = "0.6.4"' in (ROOT / "app/build.gradle.kts").read_text()
-      and "versionCode = 15" in (ROOT / "app/build.gradle.kts").read_text())
+check("version 0.6.5 / versionCode 16",
+      'versionName = "0.6.5"' in (ROOT / "app/build.gradle.kts").read_text()
+      and "versionCode = 16" in (ROOT / "app/build.gradle.kts").read_text())
 check("service guarded by BIND_ACCESSIBILITY_SERVICE",
       'android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"' in manifest)
 check("only launcher + accessibility service exported, no receiver",
@@ -663,7 +663,7 @@ for name, token, src in [
     ("veo lite only", '"veo 3.1 lite"', auto),
     ("animate photo removed", '"animate photo", "turn' not in auto, None),
     ("window discipline IME", "TYPE_INPUT_METHOD", svc),
-    ("sheet close Back only", "Back-only close: composer X is never tapped", svc),
+    ("sheet close ladder, X never", "Composer X never tapped", svc),
     ("no gesture submit", "allowGesture = false", svc),
     ("sticky STOP", "Sticky STOP bar", main),
     ("safety gate UI", "Planner.safetyRefusal", main),
@@ -1023,11 +1023,34 @@ check("v064: count correction then token+header re-read gate",
 check("v064: proof source recorded in Live Status",
       "x1 proven by combined-label " in svc
       and "combined-label token, aspect" in svc
-      and "header $headerCredits AI credits after taps" in svc)
+      and "AI credits after taps" in svc)
 check("v064: hero credits chip nowrap + scrolling meta row",
       "setSingleLine(true)" in _design
       and "HorizontalScrollView" in main
       and "credit s" in _design)
+
+# --- v0.6.5 pre-open sheet close ladder + exact toast/trace ---
+check("v065: close ladder back/composer-row/swipe with grace",
+      "closeSheetStep" in svc and "SHEET_CLOSE_METHODS" in auto
+      and "composer-row" in auto and "swipe-down" in auto
+      and "tapComposerModelRow" in svc and "swipeDownSheet" in svc
+      and "SETTINGS_SETTLE_MS" in svc)
+check("v065: pre-open sheet verified in place",
+      "pre-open ok" in svc and "verifying in place" in svc
+      and "sheet pre-open" in svc)
+check("v065: measured-fraction fallback, no aspect dead-stop",
+      "sheetSegmentPointMeasured" in auto and "measuredFallback" in svc
+      and "75.7%H" in auto)
+check("v065: toast exact reason + step trace in Live Status",
+      "shortStopReason" in auto and "appendStepTrace" in auto
+      and "Step trace (last 5)" in auto
+      and "Open FlowMobile for the reason" not in svc)
+check("v065: close attempts persisted + validated + reset",
+      "sheetCloseAttempts" in auto and "sheet close attempts invalid" in auto
+      and svc.count("sheetCloseAttempts = 0") >= 3)
+check("v065: version 0.6.5 code 16",
+      'versionName = "0.6.5"' in (ROOT / "app/build.gradle.kts").read_text()
+      and "versionCode = 16" in (ROOT / "app/build.gradle.kts").read_text())
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

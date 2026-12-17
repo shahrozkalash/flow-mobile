@@ -317,8 +317,16 @@ class FlowAccessibilityService : AccessibilityService() {
                     if (shot.stage == AutoRun.STAGE_IMAGE_PENDING && !shot.imageTapped &&
                         q.phase == AutoRun.PHASE_WAIT_FOR_PROMPT
                     ) {
-                        // Image-mode settings sheet: read the credit
-                        // header there; never assume images are free.
+                        // Image-mode settings sheet (may be pre-open
+                        // from a previous run: verify in place,
+                        // whoever opened it). Read the credit header
+                        // there; never assume images are free.
+                        if (!shot.imageSettingsAspectTapped &&
+                            !shot.imageSettingsCountTapped &&
+                            q.sheetCloseAttempts == 0) {
+                            trace(q, "settings sheet seen (pre-open ok); " +
+                                "verifying in place shot ${shot.index}")
+                        }
                         imageSettingsSheet(q, shot, nodes, labels, now)
                     } else if ((shot.stage != AutoRun.STAGE_IMAGE_PENDING && shot.tapped) ||
                         q.phase == AutoRun.PHASE_WAIT_RESULT) {
@@ -836,6 +844,8 @@ class FlowAccessibilityService : AccessibilityService() {
                 // Sheet gone and composer present (this branch runs
                 // from the composer): verified, continue to fill.
                 shot.imageSettingsVerified = true
+                q.sheetCloseAttempts = 0; q.sheetCloseLastAt = 0L
+                trace(q, "image sheet closed+verified shot ${shot.index}")
                 q.lastAction = "Image settings verified and sheet closed: Nano Banana, " +
                     "${shot.imageHeaderCredits} AI credits for shot ${shot.index}'s " +
                     "first-frame image. Continuing."
@@ -1016,32 +1026,24 @@ class FlowAccessibilityService : AccessibilityService() {
                 "confirmed, or turn Continuity mode off for video-only.")
             return
         }
+        if (q.sheetCloseAttempts == 0) trace(q, "image proof ok: " +
+            "x1 token, aspect ${q.aspect}, header $headerCredits")
         q.lastAction = "Image settings proof: Nano Banana, x1 by " +
             "combined-label token, aspect ${q.aspect} cell tapped, header " +
             "$headerCredits AI credits after taps. Closing sheet via Back."
-        // Verified: close the sheet with system Back only (Flow
-        // window). The composer top-left X closes the composer and
-        // is never tapped. Sheet-gone branch verifies composer is
-        // still present; if Back closed it too, waitForPrompt taps
+        // Verified: close via ladder (Back -> composer-row toggle
+        // -> swipe down), settle grace after each attempt, sheet
+        // verified gone before filling. Composer X never tapped.
+        // If a close also closes the composer, waitForPrompt taps
         // Create once to reopen without re-verifying.
-        if (!shot.imageSettingsBackTapped) {
-            shot.imageSettingsBackTapped = true
-            shot.imageSettingsCloseTapped = true
-            q.lastAction = "Image proof ok (x1 token, aspect ${q.aspect}, " +
-                "header $headerCredits AI credits after taps); using Back " +
-                "once to close the settings sheet before filling shot " +
-                "${shot.index}."
-            AutoRun.save(this, q)
-            if (!backInFlow()) {
-                stopSheet(q, labels, "Stopped: could not close the image " +
-                    "settings sheet (Back failed), so shot ${shot.index} was " +
-                    "not filled or submitted. Close it by hand.")
-            }
-            return
+        shot.imageSettingsCloseTapped = true
+        shot.imageSettingsBackTapped = true
+        if (!closeSheetStep(q, shot, nodes, now, "image")) {
+            stopSheet(q, labels, "Stopped: the image settings sheet is still " +
+                "open after Back, composer-row tap and swipe-down, so shot " +
+                "${shot.index} was not filled or submitted. Close it by hand " +
+                "(tap the Nano Banana row), then re-arm.")
         }
-        stopSheet(q, labels, "Stopped: the image settings sheet is still " +
-            "open after Back, so shot ${shot.index} was not filled or " +
-            "submitted. Close it by hand, then re-arm.")
     }
 
     /**
@@ -1187,6 +1189,9 @@ class FlowAccessibilityService : AccessibilityService() {
         q.settingsBackTapped = false
         q.settingsHeaderVerified = false
         q.settingsAspectVerified = false
+        q.sheetCloseAttempts = 0; q.sheetCloseLastAt = 0L
+        trace(q, "verify video settings shot ${shot.index}" +
+            if (sheetAlreadyOpen) " (sheet pre-open)" else "")
         q.phase = AutoRun.PHASE_VERIFY_SETTINGS
         q.phaseStartedAt = now
         q.lastAction = "Verifying Flow settings for shot ${shot.index} before submitting: " +
@@ -1517,6 +1522,8 @@ class FlowAccessibilityService : AccessibilityService() {
                     // path closed the sheet first, re-verify from the
                     // composer instead of claiming full verification.
                     q.settingsVerified = q.settingsAspectVerified && q.settingsHeaderVerified
+                    q.sheetCloseAttempts = 0; q.sheetCloseLastAt = 0L
+                    trace(q, "video sheet closed shot ${shot.index}")
                     q.phase = AutoRun.PHASE_WAIT_FOR_PROMPT
                     q.phaseStartedAt = now
                     q.lastAction = if (q.settingsVerified) {
@@ -1536,24 +1543,16 @@ class FlowAccessibilityService : AccessibilityService() {
                     AutoRun.save(this, q)
                     return
                 }
-                // Back-only close: composer X is never tapped.
-                if (!q.settingsBackTapped) {
-                    q.settingsBackTapped = true
-                    q.settingsCloseTapped = true
-                    q.settingsLastTapAt = now
-                    q.lastAction = "Settings verified; using Back once to close " +
-                        "the sheet, then verifying sheet gone and composer present."
-                    AutoRun.save(this, q)
-                    if (!backInFlow()) {
-                        stopSheet(q, labels, "Stopped: could not close the " +
-                            "settings sheet (Back failed), so shot ${shot.index} " +
-                            "was not filled or submitted. Close the sheet by " +
-                            "hand, then re-arm.")
-                    }
-                    return
+                // Close ladder (Back -> composer-row -> swipe
+                // down) with settle grace; composer X never tapped.
+                q.settingsCloseTapped = true
+                q.settingsBackTapped = true
+                if (!closeSheetStep(q, shot, nodes, now, "video")) {
+                    stopSheet(q, labels, "Stopped: the settings sheet is still open " +
+                        "after Back, composer-row tap and swipe-down, so shot " +
+                        "${shot.index} was not filled or submitted. Close it by " +
+                        "hand (tap the Veo row), then re-arm.")
                 }
-                stopSheet(q, labels, "Stopped: the settings sheet is still open after Back, so shot " +
-                    "${shot.index} was not filled or submitted. Close it by hand, then re-arm.")
             }
             else -> stopRun("Stopped: unknown settings step '${q.settingsStep}'. Auto-run disarmed.")
         }
@@ -1586,8 +1585,8 @@ class FlowAccessibilityService : AccessibilityService() {
                 header = if (header == null) Rect(b) else Rect(header).apply { union(b) }
             }
         }
-        val h = header ?: return SheetTapOutcome(false,
-            "sheet geometry unsafe: header anchor not found.")
+        val h = header ?: return measuredFallback(cells, index, row,
+            "header anchor not found")
         // Model-row anchor: lowest model label BELOW the header
         // (the sheet's model row, not the composer combined label
         // above the sheet).
@@ -1602,20 +1601,130 @@ class FlowAccessibilityService : AccessibilityService() {
             if (b.isEmpty || b.centerY() <= h.bottom) continue
             if (model == null || b.centerY() > model!!.centerY()) model = Rect(b)
         }
-        val m = model ?: return SheetTapOutcome(false,
-            "sheet geometry unsafe: no model row below header " +
-                "(${h.centerY() * 100 / screenHeight()}%).")
+        val m = model ?: return measuredFallback(cells, index, row,
+            "no model row below header ${h.centerY() * 100 / screenHeight()}%")
         val point = AutoRun.sheetSegmentPoint(
             screenWidth(), screenHeight(),
             h.top, h.bottom, m.top, m.bottom, cells, index, row)
-            ?: return SheetTapOutcome(false,
-                "sheet geometry unsafe: header ${h.centerY() * 100 / screenHeight()}%," +
-                    " model ${m.centerY() * 100 / screenHeight()}% of screen height.")
+            ?: return measuredFallback(cells, index, row,
+                "anchors implausible header ${h.centerY() * 100 / screenHeight()}%" +
+                    " model ${m.centerY() * 100 / screenHeight()}%")
         if (!tapPointInFlow(point.x, point.y)) {
             return SheetTapOutcome(false,
                 "sheet segment gesture refused (${point.diag}).")
         }
         return SheetTapOutcome(true, point.diag)
+    }
+
+    /** v0.6.5: anchor geometry unavailable but header/token/model
+     *  proof already passed by caller gates: tap the measured
+     *  screen-fraction cell (Sheroz frames) instead of dead-stopping.
+     *  Caller re-reads header+token after settle, so a wrong tap
+     *  still cannot spend credits. */
+    private fun measuredFallback(cells: Int, index: Int, row: Int,
+                                 why: String): SheetTapOutcome {
+        val point = AutoRun.sheetSegmentPointMeasured(
+            screenWidth(), screenHeight(), cells, index, row)
+            ?: return SheetTapOutcome(false, "sheet geometry unsafe: $why.")
+        if (!tapPointInFlow(point.x, point.y)) {
+            return SheetTapOutcome(false,
+                "sheet segment gesture refused (${point.diag}; $why).")
+        }
+        return SheetTapOutcome(true, point.diag + " ($why)")
+    }
+
+    /**
+     * v0.6.5 sheet-close ladder. Root cause of Sheroz's v0.6.4 stop:
+     * image-sheet Back had NO settle grace (next tick, sheet labels
+     * still present during close, stopped "still open after Back")
+     * and Back alone may not collapse Flow's inline settings card.
+     * Ladder, each persisted before acting + settle grace after:
+     * 1 Back, 2 tap composer model row above sheet (toggle),
+     * 3 swipe down on sheet. Composer X is never tapped. Returns
+     * true when a close attempt was made or grace is running;
+     * false when all methods exhausted (caller stops exactly).
+     */
+    private fun closeSheetStep(q: AutoRun.Queue, shot: AutoRun.AutoShot,
+                               nodes: List<AccessibilityNodeInfo>,
+                               now: Long, context: String): Boolean {
+        if (q.sheetCloseAttempts > 0 &&
+            now - q.sheetCloseLastAt < AutoRun.SETTINGS_SETTLE_MS) {
+            q.lastAction = "Closing $context settings sheet (attempt " +
+                "${q.sheetCloseAttempts}/${AutoRun.SHEET_CLOSE_METHODS.size}); " +
+                "waiting to verify it is gone before filling."
+            AutoRun.save(this, q)
+            return true
+        }
+        val method = AutoRun.nextSheetCloseMethod(q.sheetCloseAttempts)
+            ?: return false
+        q.sheetCloseAttempts += 1
+        q.sheetCloseLastAt = now
+        trace(q, "close $context sheet via $method " +
+            "(attempt ${q.sheetCloseAttempts}) shot ${shot.index}")
+        q.lastAction = "Settings proof ok; closing $context sheet via " +
+            "$method (attempt ${q.sheetCloseAttempts}/" +
+            "${AutoRun.SHEET_CLOSE_METHODS.size}), then verifying gone."
+        if (!AutoRun.save(this, q)) return false
+        val acted = when (method) {
+            "back" -> backInFlow()
+            "composer-row" -> tapComposerModelRow(nodes)
+            else -> swipeDownSheet(nodes)
+        }
+        if (!acted) {
+            trace(q, "close method $method did not land")
+            AutoRun.save(this, q)
+        }
+        handler.postDelayed({ tick() }, AutoRun.SETTINGS_SETTLE_MS)
+        return true
+    }
+
+    /** Tap composer model/settings row ABOVE the sheet header
+     *  (toggle that opened it). Measured row centre 60.6%H. */
+    private fun tapComposerModelRow(nodes: List<AccessibilityNodeInfo>): Boolean {
+        var headerTop = Int.MAX_VALUE
+        for (n in nodes) {
+            if (!n.isVisibleToUser || n.isEditable) continue
+            val l = AutoRun.normalizeLabel(nodeLabel(n))
+            if ("generating will use" in l || "ai credits" in l) {
+                headerTop = minOf(headerTop, boundsOf(n).top)
+            }
+        }
+        val anchor = exactLabelCandidates(nodes, maxWidthFrac = 95,
+            maxHeightFrac = 25) {
+            AutoRun.isImageModelLabel(it) || AutoRun.isVeoModelLabel(it) ||
+                AutoRun.isOmniModelLabel(it)
+        }.filter { boundsOf(it).centerY() < headerTop }
+            .minByOrNull { boundsOf(it).centerY() }
+        if (anchor != null) return tapNode(anchor, allowGesture = true)
+        // Measured fallback: composer row centre 60.6%H, model text
+        // around 45%W (left of aspect icon/x1/arrow, right of +).
+        return tapPointInFlow(screenWidth() * 45 / 100,
+            screenHeight() * 606 / 1000)
+    }
+
+    /** Swipe down starting on the sheet header area. */
+    private fun swipeDownSheet(nodes: List<AccessibilityNodeInfo>): Boolean {
+        if (rootInActiveWindow?.packageName?.toString() != AutoRun.FLOW_PACKAGE) {
+            return false
+        }
+        var headerCenterY = screenHeight() * 698 / 1000
+        for (n in nodes) {
+            if (!n.isVisibleToUser || n.isEditable) continue
+            val l = AutoRun.normalizeLabel(nodeLabel(n))
+            if ("generating will use" in l) {
+                headerCenterY = boundsOf(n).centerY(); break
+            }
+        }
+        return try {
+            val x = screenWidth() / 2f
+            val path = Path().apply {
+                moveTo(x, headerCenterY.toFloat())
+                lineTo(x, screenHeight() * 95 / 100f)
+            }
+            dispatchGesture(GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0L, 300L))
+                .build(), null, null)
+        } catch (e: Exception) { false }
     }
 
     /** Single gesture tap at a point, Flow foreground only. */
@@ -2102,9 +2211,23 @@ class FlowAccessibilityService : AccessibilityService() {
         notifyUser("FlowMobile auto-run finished", message)
     }
 
+    /** v0.6.5 step trace: last 5 timestamped steps in Live Status. */
+    private fun trace(q: AutoRun.Queue, step: String) {
+        val clock = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+            .format(java.util.Date())
+        q.stepTrace = AutoRun.appendStepTrace(q.stepTrace, clock, step)
+    }
+
     private fun stopRun(reason: String) {
+        // Record exact reason in trace, toast shows it (v0.6.5:
+        // generic "open for the reason" hid the real stop).
+        try {
+            val q = AutoRun.load(this)
+            trace(q, "STOP: " + AutoRun.shortStopReason(reason))
+            AutoRun.save(this, q)
+        } catch (ignored: Exception) { }
         AutoRun.disarm(this, reason, reason)
-        toast("FlowMobile auto-run stopped. Open FlowMobile for the reason.")
+        toast(AutoRun.shortStopReason(reason))
         notifyUser("FlowMobile auto-run stopped", reason)
     }
 
