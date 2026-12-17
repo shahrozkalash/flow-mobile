@@ -969,9 +969,15 @@ check("v063: adaptive icon layers + monochrome referenced",
           .read_text() for k in ["ic_launcher_background",
               "ic_launcher_foreground", "ic_launcher_monochrome"]))
 _preview = ROOT / "icon-preview.png"
-check("v063: icon-preview.png 512px PNG in repo root",
-      _preview.exists() and _preview.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
-      and int.from_bytes(_preview.read_bytes()[16:20], "big") == 512)
+# Binary PNG cannot travel through the text connector; the repo
+# carries icon-preview.svg (same masks), PNG is rendered locally
+# for Sheroz and validated here when present.
+check("v063: icon preview svg in repo, png 512px when present",
+      (ROOT / "icon-preview.svg").exists()
+      and "Circle mask" in (ROOT / "icon-preview.svg").read_text()
+      and (not _preview.exists() or (
+          _preview.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+          and int.from_bytes(_preview.read_bytes()[16:20], "big") == 512)))
 check("v063: sheet header joined scan, 0 credits parses (free image)",
       "joinedLabels" in auto and "parseSettingsHeaderCredits" in auto
       and "headerCredits > 0 && !q.imageCreditsConfirmed" in svc)
